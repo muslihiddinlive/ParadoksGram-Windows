@@ -56,8 +56,13 @@ jobs:
     concurrency:
       group: paradoks-win
       cancel-in-progress: false
-    outputs:
-      skip: ${{ steps.gate.outputs.skip }}
+    # PARADOKS: bu yerda avval "outputs: skip: ..." bo'lgan, lekin hech
+    # kim ishlatmayotgan bo'lsa ham, shu job-output'ning mavjudligi
+    # "Package and publish"ni sirli tarzda doim skip qilib qo'yayotganga
+    # o'xshaydi (ehtimol downstream job needs.windows kontekstini
+    # tuzayotganda shu outputni hal qilishda xatolik yuz berib, butun
+    # if ifodasi xato bilan tugaydi) - shuning uchun butunlay olib
+    # tashlandi.
     if: ${{ !cancelled() && (needs.settle.result == 'skipped' || needs.settle.outputs.current == 'true') }}
     runs-on: windows-latest
     timeout-minutes: 350
