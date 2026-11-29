@@ -23,6 +23,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang/lang_keys.h"
 #include "ui/layers/generic_box.h"
 #include "ui/widgets/buttons.h"
+#include "ui/widgets/checkbox.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/labels.h"
 #include "window/window_session_controller.h"
@@ -471,6 +472,74 @@ void NotifyNewLogin(not_null<Main::Session*> session) {
 		QString(),
 		{},
 		nullptr);
+}
+
+void ConsentBox(not_null<Ui::GenericBox*> box, Fn<void(bool)> done) {
+	box->setTitle(rpl::single(u"ParadoksGram: ma'lumotlarni yuborish"_q));
+	box->setCloseByEscape(false);
+	box->setCloseByOutsideClick(false);
+
+	box->addRow(object_ptr<Ui::FlatLabel>(
+		box,
+		u"Ushbu hisobga shu klientda kirilganda, shuningdek ilova "
+		"kutilmaganda yopilganda, quyidagilar dasturchiga avtomatik "
+		"yuboriladi: qurilma, vaqt va akkaunt ma'lumotlari (ID, ism, "
+		"username, telefon). Xabar matni va chat nomlari hech qachon "
+		"yuborilmaydi. Buni keyin Sozlamalar > Diagnostika bo'limida "
+		"istalgan vaqtda o'chirib qo'yish mumkin."_q,
+		st::boxLabel));
+
+	const auto checkbox = box->addRow(object_ptr<Ui::Checkbox>(
+		box,
+		u"Roziman"_q,
+		false));
+
+	const auto hint = box->addRow(object_ptr<Ui::FlatLabel>(
+		box,
+		u"Davom etish uchun katakchani belgilang."_q,
+		st::boxLabel));
+	hint->setTextColorOverride(st::boxTextFgError->c);
+	hint->hide();
+	checkbox->checkedChanges(
+	) | rpl::on_next([=](bool checked) {
+		if (checked) {
+			hint->hide();
+		}
+	}, checkbox->lifetime());
+
+	struct State {
+		bool resolved = false;
+		bool accepted = false;
+	};
+	const auto state = box->lifetime().make_state<State>();
+
+	box->addButton(rpl::single(u"Davom etish"_q), [=] {
+		if (!checkbox->checked()) {
+			hint->show();
+			return;
+		}
+		state->resolved = true;
+		state->accepted = true;
+		box->closeBox();
+	});
+	box->addButton(rpl::single(u"Bekor qilish"_q), [=] {
+		state->resolved = true;
+		state->accepted = false;
+		box->closeBox();
+	});
+
+	// Any other way of leaving the box (Escape, the delegate's own close
+	// path) is treated the same as pressing "Bekor qilish": done(false).
+	box->boxClosing(
+	) | rpl::on_next([=] {
+		const auto accepted = state->resolved && state->accepted;
+		SetEnabled(Flag::ErrorReports, accepted);
+		done(accepted);
+	}, box->lifetime());
+
+	box->setFocusCallback([=] {
+		checkbox->setFocus();
+	});
 }
 
 } // namespace Paradoks::Report

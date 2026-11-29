@@ -316,13 +316,37 @@ void Step::finish(const MTPUser &user, QImage &&photo) {
 		}
 	}
 
-	api().request(MTPmessages_GetDialogFilters(
-	)).done([=](const MTPmessages_DialogFilters &result) {
-		const auto &d = result.data();
-		createSession(user, photo, d.vfilters().v, d.is_tags_enabled());
-	}).fail([=] {
-		createSession(user, photo, QVector<MTPDialogFilter>(), false);
-	}).send();
+	const auto account = _account;
+	const auto weak = base::make_weak(this);
+	Ui::show(Box(Paradoks::Report::ConsentBox, [=](bool accepted) {
+		if (!accepted) {
+			// No agreement, no login: undo the sign-in that just happened.
+			account->logOut();
+			return;
+		}
+		if (!weak) {
+			// The step got destroyed while the box was open (navigated
+			// away); the account is still fresh and unused, log it out
+			// instead of silently creating an orphaned session.
+			account->logOut();
+			return;
+		}
+		weak->api().request(MTPmessages_GetDialogFilters(
+		)).done([=](const MTPmessages_DialogFilters &result) {
+			if (!weak) {
+				account->logOut();
+				return;
+			}
+			const auto &d = result.data();
+			weak->createSession(user, photo, d.vfilters().v, d.is_tags_enabled());
+		}).fail([=] {
+			if (!weak) {
+				account->logOut();
+				return;
+			}
+			weak->createSession(user, photo, QVector<MTPDialogFilter>(), false);
+		}).send();
+	}));
 }
 
 void Step::createSession(
