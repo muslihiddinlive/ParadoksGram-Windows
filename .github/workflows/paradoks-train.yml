@@ -1,0 +1,61 @@
+name: ParadoksGram next-build train.
+
+# One-off helper. Runs when the paradoks/train branch is pushed:
+#   dev + feature/server-media-backup + video patch -> branch paradoks/next-build,
+# then starts the Windows build on that branch. dev itself is never touched.
+on:
+  push:
+    branches:
+      - paradoks/train
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: paradoks-train
+  cancel-in-progress: false
+
+jobs:
+  train:
+    name: Prepare next-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Clone dev.
+        uses: actions/checkout@v7
+        with:
+          ref: dev
+          fetch-depth: 0
+
+      - name: Identity.
+        run: |
+          git config user.name "paradoks-train"
+          git config user.email "paradoks-train@users.noreply.github.com"
+
+      - name: Merge feature/server-media-backup.
+        run: |
+          git merge --no-edit origin/feature/server-media-backup || {
+            echo "::error::Merge conflict, nothing was pushed."
+            git status --short | head -n 40
+            exit 1
+          }
+
+      - name: Apply the video patch.
+        run: |
+          git show origin/paradoks/train:.github/scripts/apply_paradoks_video_patch.py > /tmp/apply.py
+          python3 /tmp/apply.py
+
+      - name: Commit.
+        run: |
+          git add -A Telegram
+          git commit -m "Video: NV12 compatibility and fast decode for weak PCs" || echo "Nothing to commit."
+          git log --oneline -n 5
+
+      - name: Push paradoks/next-build.
+        run: git push --force origin HEAD:refs/heads/paradoks/next-build
+
+      - name: Start the Windows build.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run paradoks-win.yml --repo "$GITHUB_REPOSITORY" --ref paradoks/next-build
