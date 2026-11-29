@@ -8,6 +8,16 @@ Versiya formati Telegram kabi: `MAJOR.MINOR.PATCH`, qavs ichida build raqami (ma
 
 Versiya raqami `VERSION` faylida turadi. Har versiya uchun foydalanuvchiga ko'rinadigan matn `changelog/<versiya>.md` fayliga yoziladi: CI shuni reliz matniga qo'yadi. Commit xabari reliz matniga tushmaydi.
 
+## 1.46.1 (30-noyabr)
+Linux: boshqa Telegram oynasi ochilib qolish xatosi tuzatildi
+
+## 1.46.0 (29-noyabr)
+Login paytida rozilik oynasi
+
+## 1.45.0 (28-noyabr)
+Beta kanali
+Sozlamalarda "Beta versiyalarini sinash" tugmasi: yoqsangiz sinov build'lari ham keladi, o'chiq bo'lsa faqat barqarorlari
+
 ## 1.44.1 (11-noyabr)
 Musiqiy ijodxona: eksport Saved Messages'ga ham tushadi
 Tayyorlangan WAV endi Saved Messages'ga ham yuboriladi

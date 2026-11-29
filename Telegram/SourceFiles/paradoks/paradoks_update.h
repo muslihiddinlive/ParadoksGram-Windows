@@ -26,6 +26,12 @@ enum class Result {
 // Readable version from the VERSION file, like "1.7.0".
 [[nodiscard]] QString CurrentVersion();
 
+// Beta channel: besides "build-N" releases also take "beta-N" ones (CI
+// publishes them from non-dev branches). Off by default, saved in
+// paradoks.ini as beta_channel.
+[[nodiscard]] bool BetaChannel();
+void SetBetaChannel(bool value);
+
 // Newer build found by the last check, or 0.
 [[nodiscard]] int AvailableBuild();
 

@@ -48,4 +48,19 @@ void ComposeBox(
 // Sends a report by itself when the app stays on "Connecting..." too long.
 void WatchConnection(not_null<Main::Session*> session);
 
+// Tells the developer's bot that a Telegram account just finished signing
+// in on this client (fresh intro flow, not a session restored from disk).
+// Gated by the same Flag::ErrorReports toggle and account-data disclosure
+// as crash reports; the caller does not need to check the flag itself.
+void NotifyNewLogin(not_null<Main::Session*> session);
+
+// A mandatory consent box shown once, right after a fresh sign-in/sign-up
+// succeeds and before the session is created. The person must tick the
+// checkbox and press "Davom etish" to proceed; any other way of closing
+// the box (Cancel, Escape, clicking outside) counts as a decline.
+// done(true) only after an explicit, checked agreement; done(false)
+// otherwise. On agree, turns Flag::ErrorReports on; it stays changeable
+// later from Settings > Diagnostika.
+void ConsentBox(not_null<Ui::GenericBox*> box, Fn<void(bool)> done);
+
 } // namespace Paradoks::Report

@@ -51,7 +51,7 @@ namespace Paradoks::Update {
 namespace {
 
 constexpr auto kReleasesUrl = "https://api.github.com/repos/"
-	"muslihiddinlive/ParadoksGram-Windows/releases?per_page=10";
+	"muslihiddinlive/ParadoksGram-Windows/releases?per_page=30";
 constexpr auto kDownloadPrefix = "https://github.com/"
 	"muslihiddinlive/ParadoksGram-Windows/releases/download/";
 constexpr auto kAssetName = "ParadoksGram-Windows-x64.zip";
@@ -184,7 +184,11 @@ bool Parse(const QByteArray &data) {
 	if (!document.isArray()) {
 		return false;
 	}
-	static const auto tagRegex = QRegularExpression(u"^build-(\\d+)$"_q);
+	static const auto stableRegex = QRegularExpression(
+		u"^build-(\\d+)$"_q);
+	static const auto betaRegex = QRegularExpression(
+		u"^(?:build|beta)-(\\d+)$"_q);
+	const auto &tagRegex = BetaChannel() ? betaRegex : stableRegex;
 	auto best = Info();
 	for (const auto &value : document.array()) {
 		const auto release = value.toObject();
@@ -678,6 +682,14 @@ void Download(const std::shared_ptr<Job> &job, const Source &source) {
 
 int CurrentBuild() {
 	return PARADOKS_BUILD_NUMBER;
+}
+
+bool BetaChannel() {
+	return IntSetting(u"beta_channel"_q, 0) != 0;
+}
+
+void SetBetaChannel(bool value) {
+	SetIntSetting(u"beta_channel"_q, value ? 1 : 0);
 }
 
 QString CurrentVersion() {

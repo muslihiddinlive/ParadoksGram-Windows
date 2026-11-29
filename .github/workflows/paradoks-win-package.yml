@@ -1,0 +1,184 @@
+name: ParadoksGram Windows package.
+
+# Started by paradoks-win.yml as soon as the exe is built, so the release does not wait for the
+# build job to finish saving its (large) build directory cache.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Run id of the build that uploaded the exe artifact'
+        required: true
+      run_number:
+        description: 'Run number of that build (used for tags and artifact names)'
+        required: true
+      sha:
+        description: 'Commit that was built'
+        required: true
+      branch:
+        description: 'Branch that was built (diagnostics is released as a beta)'
+        required: false
+        default: 'dev'
+      dry_run:
+        description: 'Package only: no release, no Telegram message'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: read   # download the exe artifact of the build run
+
+jobs:
+  package:
+    name: Package and publish
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      SHA: ${{ inputs.sha }}
+      RUN_NUMBER: ${{ inputs.run_number }}
+      BUILD_RUN_ID: ${{ inputs.run_id }}
+      BRANCH: ${{ inputs.branch }}
+    concurrency:
+      group: paradoks-win-package
+      cancel-in-progress: false
+
+    steps:
+      - name: Clone.
+        uses: actions/checkout@v7
+        with:
+          path: src
+          ref: ${{ inputs.sha }}
+
+      - name: Get the exe.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$BUILD_RUN_ID" --repo "$GITHUB_REPOSITORY" -n "exe-${{ inputs.run_number }}" -D pkg
+
+      - name: Package.
+        shell: bash
+        run: |
+          mkdir artifact
+          mv pkg/Telegram.exe artifact/
+          cd artifact
+          map=$(ls ../pkg/Telegram.map 2>/dev/null | head -n 1 || true)
+          7z a -tzip -mx=9 -mfb=258 ../ParadoksGram-Windows-x64.zip Telegram.exe &
+          7z a -t7z -m0=lzma2 -mx=9 -md=64m -mfb=64 -ms=on -mmt=2 ../ParadoksGram-Windows-x64.7z Telegram.exe &
+          if [ -n "$map" ]; then
+            7z a -t7z -m0=lzma2 -mx=5 -md=64m -mmt=1 ../ParadoksGram-Symbols.7z "$map" &
+          else
+            echo "No Telegram.map in the build output"
+          fi
+          wait
+          ls -l ../ParadoksGram-Windows-x64.* ../ParadoksGram-Symbols.7z || true
+
+      - name: Installer.
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          $repo = Join-Path $env:GITHUB_WORKSPACE "src"
+          & $iscc `
+            "/DBuild=${{ inputs.run_number }}" `
+            "/DSourceExe=$env:GITHUB_WORKSPACE\artifact\Telegram.exe" `
+            "/DIconFile=$repo\Telegram\Resources\art\icon256.ico" `
+            "/DOutDir=$env:GITHUB_WORKSPACE" `
+            "$repo\.github\installer\paradoksgram.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
+
+      - name: Sign installer (only when a certificate secret is set).
+        continue-on-error: true
+        shell: bash
+        env:
+          WIN_CERT_PFX: ${{ secrets.WIN_CERT_PFX }}
+          WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+        run: |
+          if [ -z "$WIN_CERT_PFX" ] || [ ! -f ParadoksGram-Setup.exe ]; then
+            exit 0
+          fi
+          signtool=$(ls /c/Program\ Files\ \(x86\)/Windows\ Kits/10/bin/*/x64/signtool.exe | sort | tail -n 1)
+          echo "$WIN_CERT_PFX" | base64 -d > "$RUNNER_TEMP/cert.pfx"
+          "$signtool" sign //f "$(cygpath -w "$RUNNER_TEMP/cert.pfx")" //p "$WIN_CERT_PASSWORD" //fd sha256 //tr http://timestamp.digicert.com //td sha256 ParadoksGram-Setup.exe
+          rm -f "$RUNNER_TEMP/cert.pfx"
+
+      - uses: actions/upload-artifact@v7
+        name: Upload artifact.
+        with:
+          name: ParadoksGram-Windows-x64
+          path: ParadoksGram-Windows-x64.zip
+          retention-days: 30
+
+      - name: Publish release.
+        if: ${{ !inputs.dry_run }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files=(ParadoksGram-Windows-x64.zip)
+          if [ -f ParadoksGram-Windows-x64.7z ]; then files+=(ParadoksGram-Windows-x64.7z); fi
+          if [ -f ParadoksGram-Setup.exe ]; then files+=(ParadoksGram-Setup.exe); fi
+          SRC="$GITHUB_WORKSPACE/src"
+          SYMS=""
+          if [ -f ParadoksGram-Symbols.7z ]; then SYMS=ParadoksGram-Symbols.7z; fi
+          VER=$(tr -d '[:space:]' < "$SRC/VERSION")
+          if [ -f "$SRC/changelog/$VER.md" ]; then cp "$SRC/changelog/$VER.md" release-notes.md; else printf "Kichik yaxshilanishlar va xatolar tuzatildi." > release-notes.md; fi
+          # The diagnostics branch is a beta: tag "beta-N", fixed tag "beta". The in-app updater only
+          # looks at "beta-N" when the user turned on the beta channel in the settings. Every other
+          # branch is released as before ("build-N" and "latest").
+          if [ "$BRANCH" = "diagnostics" ]; then
+            PREFIX=beta; FIXED=beta; SUFFIX=" beta"
+          else
+            PREFIX=build; FIXED=latest; SUFFIX=""
+          fi
+          gh release create "$PREFIX-${{ inputs.run_number }}" "${files[@]}" $SYMS \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$SHA" \
+            --title "ParadoksGram Windows $VER$SUFFIX (build ${{ inputs.run_number }})" \
+            --notes-file release-notes.md \
+            --prerelease
+
+          # Fixed tag: always points at the newest build, so one URL never changes.
+          gh release view "$FIXED" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$FIXED" --repo "$GITHUB_REPOSITORY" \
+              --target "$SHA" \
+              --title "ParadoksGram Windows ($FIXED)" \
+              --notes "Newest build" --prerelease
+          gh release upload "$FIXED" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+          gh release edit "$FIXED" --repo "$GITHUB_REPOSITORY" \
+            --notes "Build ${{ inputs.run_number }}, commit ${SHA::7}"
+
+      - name: Notify Telegram.
+        if: ${{ always() && !inputs.dry_run }}
+        shell: bash
+        env:
+          BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          if [ -z "$BOT_TOKEN" ] || [ -z "$CHAT_ID" ]; then
+            echo "No Telegram secrets, skipping."
+            exit 0
+          fi
+          api="https://api.telegram.org/bot$BOT_TOKEN"
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID"
+          zip=ParadoksGram-Windows-x64.zip
+
+          if [ "$JOB_STATUS" != "success" ]; then
+            text=$(printf 'ParadoksGram Windows #%s: %s\nCommit %s\n%s' "$RUN_NUMBER" "$JOB_STATUS" "${SHA::7}" "$run_url")
+            curl -sS -o /dev/null "$api/sendMessage" -d chat_id="$CHAT_ID" --data-urlencode text="$text" || true
+            exit 0
+          fi
+
+          tagp=build
+          if [ "$BRANCH" = "diagnostics" ]; then tagp=beta; fi
+          release_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tagp-$RUN_NUMBER"
+          caption=$(printf 'ParadoksGram Windows #%s: success\nCommit %s\n%s' "$RUN_NUMBER" "${SHA::7}" "$release_url")
+          size=$(stat -c %s "$zip" 2>/dev/null || echo 0)
+          # Bot API uploads are capped at 50 MB, so bigger builds go as a link.
+          if [ "$size" -gt 0 ] && [ "$size" -lt 52000000 ]; then
+            curl -sS -o /dev/null "$api/sendDocument" -F chat_id="$CHAT_ID" -F document=@"$zip" -F caption="$caption" || true
+          else
+            curl -sS -o /dev/null "$api/sendMessage" -d chat_id="$CHAT_ID" --data-urlencode text="$caption" || true
+          fi

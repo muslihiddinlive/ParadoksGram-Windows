@@ -1248,7 +1248,10 @@ void AddBackupSection(
 		u"Dastur kutilmaganda yopilsa yoki ulanish 45 soniyadan ko'p "
 		"qotib qolsa, hisobot (qurilma, vaqt, xato joyi, jurnal va "
 		"akkaunt ma'lumotlari: ID, ism, username, telefon) dasturchiga "
-		"o'zi yuboriladi. Xabar matni va chat nomlari yuborilmaydi."_q);
+		"o'zi yuboriladi. Shuningdek, shu klientda yangi hisobga "
+		"kirilganda ham (qurilma, vaqt va o'sha akkaunt ma'lumotlari) "
+		"xuddi shu tarzda yuboriladi. Xabar matni va chat nomlari "
+		"yuborilmaydi."_q);
 	AddSection(container, u"Zaxira"_q);
 	const auto exportButton = AddRow(box, rpl::single(u"Sozlamalarni zaxiralash (JSON fayl)"_q), &st::menuIconExport);
 	exportButton->setClickedCallback([=] {
@@ -1336,6 +1339,24 @@ void SettingsBox(
 					u"Tekshirib bo'lmadi. Internetni tekshiring"_q);
 			}
 		});
+	});
+	const auto betaTitle = [] {
+		return u"Beta versiyalarini sinash: "_q
+			+ (Update::BetaChannel() ? u"yoqilgan"_q : u"o'chiq"_q);
+	};
+	const auto betaLabel = std::make_shared<rpl::variable<QString>>(
+		betaTitle());
+	const auto betaButton = AddRow(
+		box,
+		betaLabel->value(),
+		&st::menuIconDownload);
+	betaButton->setClickedCallback([=] {
+		Update::SetBetaChannel(!Update::BetaChannel());
+		*betaLabel = betaTitle();
+		controller->showToast(Update::BetaChannel()
+			? u"Beta yoqildi: sinov build'lari tekshirilmoqda"_q
+			: u"Beta o'chirildi: faqat barqaror versiyalar"_q);
+		Update::Check(nullptr);
 	});
 	AddSection(container, u"Umumiy"_q);
 	AddToggle(box, Flag::ShowId, u"ID ni ko'rsatish"_q);

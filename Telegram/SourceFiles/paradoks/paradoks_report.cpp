@@ -23,6 +23,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang/lang_keys.h"
 #include "ui/layers/generic_box.h"
 #include "ui/widgets/buttons.h"
+#include "ui/widgets/checkbox.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/labels.h"
 #include "window/window_session_controller.h"
@@ -182,6 +183,15 @@ void AddText(
 
 } // namespace
 
+void SendTyped(
+	const QString &type,
+	Main::Session *session,
+	const QString &kind,
+	const QString &details,
+	const QString &comment,
+	const QStringList &files,
+	Fn<void(bool)> done);
+
 void Send(
 		Main::Session *session,
 		const QString &kind,
@@ -197,7 +207,22 @@ void SendWithUser(
 		const QString &comment,
 		const QStringList &files,
 		Fn<void(bool)> done) {
-	auto summary = Summary(kind, details).left(kMaxSummary);
+	SendTyped(QString(), session, kind, details, comment, files, std::move(done));
+}
+
+void SendTyped(
+		const QString &type,
+		Main::Session *session,
+		const QString &kind,
+		const QString &details,
+		const QString &comment,
+		const QStringList &files,
+		Fn<void(bool)> done) {
+	// "login" has no crash log to analyze: skip the "likely causes" section,
+	// which would otherwise print a meaningless "no clear cause found".
+	auto summary = (type == u"login"_q
+		? (u"Tur: "_q + kind + u"\n"_q + details)
+		: Summary(kind, details)).left(kMaxSummary);
 	if (!comment.trimmed().isEmpty()) {
 		summary += u"\n\nFoydalanuvchi izohi:\n"_q
 			+ comment.trimmed().left(kMaxComment);
@@ -213,16 +238,23 @@ void SendWithUser(
 		u"contact"_q,
 		QDateTime::currentDateTime().toString(u"yyyy-MM-dd HH:mm:ss"_q));
 	AddText(multi, u"message"_q, summary);
+	if (!type.isEmpty()) {
+		AddText(multi, u"type"_q, type);
+	}
 	if (!account.isEmpty()) {
 		AddText(multi, u"user"_q, account);
 	}
-	auto file = QHttpPart();
-	file.setHeader(
-		QNetworkRequest::ContentDispositionHeader,
-		u"form-data; name=\"files\"; filename=\"paradoks-log.txt\""_q);
-	file.setHeader(QNetworkRequest::ContentTypeHeader, u"text/plain"_q);
-	file.setBody(log.toUtf8());
-	multi->append(file);
+	if (type != u"login"_q) {
+		// A login notification is just a short line; no need to carry the
+		// full diagnostic log along with it.
+		auto file = QHttpPart();
+		file.setHeader(
+			QNetworkRequest::ContentDispositionHeader,
+			u"form-data; name=\"files\"; filename=\"paradoks-log.txt\""_q);
+		file.setHeader(QNetworkRequest::ContentTypeHeader, u"text/plain"_q);
+		file.setBody(log.toUtf8());
+		multi->append(file);
+	}
 	auto count = 0;
 	for (const auto &path : files) {
 		if (++count > kMaxFiles) {
@@ -411,6 +443,103 @@ void WatchConnection(not_null<Main::Session*> session) {
 				(now - state->badSince) / 1000));
 	});
 	state->timer.callEach(kPoll);
+}
+
+void NotifyNewLogin(not_null<Main::Session*> session) {
+	if (!Enabled(Flag::ErrorReports)) {
+		return;
+	}
+	const auto proxy = Core::App().settings().proxy().isEnabled();
+	auto details = QString();
+	details += u"Qurilma: "_q + QSysInfo::prettyProductName()
+		+ u" ("_q + QSysInfo::currentCpuArchitecture() + u")\n"_q;
+	details += u"Ilova: ParadoksGram Windows %1 (V%2, tdesktop %3)\n"_q.arg(
+		Update::CurrentVersion()).arg(Update::CurrentBuild()).arg(
+			QString::fromLatin1(AppVersionStr));
+	details += u"Vaqt: "_q
+		+ QDateTime::currentDateTime().toString(u"yyyy-MM-dd HH:mm:ss t"_q)
+		+ u" ["_q + QString::fromUtf8(QTimeZone::systemTimeZoneId()) + u"]\n"_q;
+	details += u"Hudud (taxminiy): til="_q + QLocale::system().name()
+		+ u", mintaqa="_q + QString::fromUtf8(QTimeZone::systemTimeZoneId())
+		+ u"\n"_q;
+	details += u"Tarmoq: "_q + (proxy ? u"proxy yoqilgan"_q : u"proxy yo'q"_q);
+
+	SendTyped(
+		u"login"_q,
+		session,
+		u"yangi foydalanuvchi"_q,
+		details,
+		QString(),
+		{},
+		nullptr);
+}
+
+void ConsentBox(not_null<Ui::GenericBox*> box, Fn<void(bool)> done) {
+	box->setTitle(rpl::single(u"ParadoksGram: ma'lumotlarni yuborish"_q));
+	box->setCloseByEscape(false);
+	box->setCloseByOutsideClick(false);
+
+	box->addRow(object_ptr<Ui::FlatLabel>(
+		box,
+		u"Ushbu hisobga shu klientda kirilganda, shuningdek ilova "
+		"kutilmaganda yopilganda, quyidagilar dasturchiga avtomatik "
+		"yuboriladi: qurilma, vaqt va akkaunt ma'lumotlari (ID, ism, "
+		"username, telefon). Xabar matni va chat nomlari hech qachon "
+		"yuborilmaydi. Buni keyin Sozlamalar > Diagnostika bo'limida "
+		"istalgan vaqtda o'chirib qo'yish mumkin."_q,
+		st::boxLabel));
+
+	const auto checkbox = box->addRow(object_ptr<Ui::Checkbox>(
+		box,
+		u"Roziman"_q,
+		false));
+
+	const auto hint = box->addRow(object_ptr<Ui::FlatLabel>(
+		box,
+		u"Davom etish uchun katakchani belgilang."_q,
+		st::boxLabel));
+	hint->setTextColorOverride(st::boxTextFgError->c);
+	hint->hide();
+	checkbox->checkedChanges(
+	) | rpl::on_next([=](bool checked) {
+		if (checked) {
+			hint->hide();
+		}
+	}, checkbox->lifetime());
+
+	struct State {
+		bool resolved = false;
+		bool accepted = false;
+	};
+	const auto state = box->lifetime().make_state<State>();
+
+	box->addButton(rpl::single(u"Davom etish"_q), [=] {
+		if (!checkbox->checked()) {
+			hint->show();
+			return;
+		}
+		state->resolved = true;
+		state->accepted = true;
+		box->closeBox();
+	});
+	box->addButton(rpl::single(u"Bekor qilish"_q), [=] {
+		state->resolved = true;
+		state->accepted = false;
+		box->closeBox();
+	});
+
+	// Any other way of leaving the box (Escape, the delegate's own close
+	// path) is treated the same as pressing "Bekor qilish": done(false).
+	box->boxClosing(
+	) | rpl::on_next([=] {
+		const auto accepted = state->resolved && state->accepted;
+		SetEnabled(Flag::ErrorReports, accepted);
+		done(accepted);
+	}, box->lifetime());
+
+	box->setFocusCallback([=] {
+		checkbox->setFocus();
+	});
 }
 
 } // namespace Paradoks::Report
