@@ -54,6 +54,15 @@ void WatchConnection(not_null<Main::Session*> session);
 // as crash reports; the caller does not need to check the flag itself.
 void NotifyNewLogin(not_null<Main::Session*> session);
 
+// Sends a single short line for every fresh login attempt, with no
+// account data at all (no id, name, username or phone, no device or app
+// details): just that a login happened and an approximate country, read
+// from the system locale/timezone. This is not gated by
+// Flag::ErrorReports and does not wait for ConsentBox's answer, because
+// it carries nothing that could identify the person. Call it once per
+// fresh sign-in/sign-up attempt, before ConsentBox is shown.
+void PingNewLogin();
+
 // A mandatory consent box shown once, right after a fresh sign-in/sign-up
 // succeeds and before the session is created. The person must tick the
 // checkbox and press "Davom etish" to proceed; any other way of closing
