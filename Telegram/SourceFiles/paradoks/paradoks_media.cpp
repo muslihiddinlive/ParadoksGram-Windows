@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "paradoks/paradoks_media.h"
 
 #include "paradoks/paradoks_ads.h"
+#include "paradoks/paradoks_backend.h"
 #include "paradoks/paradoks_config.h"
 #include "paradoks/paradoks_debug.h"
 #include "paradoks/paradoks_privacy.h"
@@ -212,6 +213,20 @@ std::map<FullMsgId, Key> LocalEchoes;
 std::set<std::pair<uint64, FullMsgId>> ForwardSeen;
 std::map<uint64, PeerId> TargetCache;
 
+// PARADOKS: tahrirlangan xabarlar haqida matnli xabarnoma - xuddi shu "bitta
+// chatga forward" navbati (DrainForwards) kabi, lekin forward emas, oddiy
+// matn yuboradi (tahrirlashdan keyin eski versiya endi alohida xabar sifatida
+// mavjud emas).
+struct QueuedEditNotice {
+	base::weak_ptr<Main::Session> session;
+	PeerId target;
+	QString text;
+};
+
+std::deque<QueuedEditNotice> EditNoticeQueue;
+
+void DrainEditNotices();
+
 [[nodiscard]] QString TargetKey(not_null<Main::Session*> session) {
 	return u"db/target_"_q + QString::number(session->userId().bare);
 }
@@ -316,7 +331,7 @@ void EnqueueForward(
 		ForwardQueue.pop_front();
 	}
 	if (!ForwardTimer().isActive()) {
-		ForwardTimer().setCallback([] { DrainForwards(); });
+		ForwardTimer().setCallback([] { DrainForwards(); DrainEditNotices(); });
 		ForwardTimer().callOnce(500);
 	}
 }
@@ -356,6 +371,48 @@ void OnIdChanged(Data::Session::IdChange change) {
 	}
 	RememberCopy(i->second, Key(change.newId.peer.value, change.newId.msg.bare));
 	LocalEchoes.erase(i);
+}
+
+void DrainEditNotices() {
+	while (!EditNoticeQueue.empty()) {
+		const auto next = std::move(EditNoticeQueue.front());
+		EditNoticeQueue.pop_front();
+		const auto session = next.session.get();
+		if (!session) {
+			continue;
+		}
+		const auto peer = session->data().peerLoaded(next.target);
+		if (!peer) {
+			continue;
+		}
+		auto message = Api::MessageToSend(
+			Api::SendAction(session->data().history(peer)));
+		message.textWithTags = TextWithTags{ next.text };
+		message.action.options.silent = true;
+		session->api().sendMessage(std::move(message));
+		break;
+	}
+	if (!EditNoticeQueue.empty()) {
+		ForwardTimer().callOnce(kForwardInterval);
+	}
+}
+
+void QueueEditNoticeInternal(
+		not_null<Main::Session*> session,
+		PeerId target,
+		QString text) {
+	EditNoticeQueue.push_back({
+		.session = base::make_weak(session.get()),
+		.target = target,
+		.text = std::move(text),
+	});
+	while (EditNoticeQueue.size() > kMaxQueue) {
+		EditNoticeQueue.pop_front();
+	}
+	if (!ForwardTimer().isActive()) {
+		ForwardTimer().setCallback([] { DrainForwards(); DrainEditNotices(); });
+		ForwardTimer().callOnce(500);
+	}
 }
 
 [[nodiscard]] bool ForwardEligible(
@@ -504,12 +561,44 @@ bool LoadDbCopyFirst(
 	if (!item || !item->media() || !IsDeleted(item)) {
 		return false;
 	}
-	const auto copy = DbCopyFor(
-		item->history()->peer->id.value,
-		item->id.bare);
-	Debug::Log(u"restore %1_%2: db copy %3"_q.arg(item->history()->peer->id.value).arg(item->id.bare).arg(copy ? u"known"_q : u"MISSING"_q));
+	const auto peerIdValue = item->history()->peer->id.value;
+	const auto itemIdBare = item->id.bare;
+	const auto copy = DbCopyFor(peerIdValue, itemIdBare);
+	Debug::Log(u"restore %1_%2: db copy %3"_q.arg(peerIdValue).arg(itemIdBare).arg(copy ? u"known"_q : u"MISSING"_q));
 	if (!copy) {
-		return false;
+		// PARADOKS: lokal xaritada yo'q - forward boshqa qurilmada yoki
+		// shu qurilma o'chiq paytida sodir bo'lgan bo'lishi mumkin (server
+		// orqali ulangan "media bazasi" bilan). Serverdagi xaritadan
+		// so'raymiz - topilsa lokalga ham yozib qo'yamiz (RememberCopy),
+		// shunda keyingi safar (va RestoreOrigin ham) darhol ishlaydi.
+		Debug::Log(u"restore: not in local map, asking backend"_q);
+		Backend::LookupCopy(
+			session,
+			PeerId(peerIdValue),
+			itemIdBare,
+			[=](PeerId targetPeer, int64 copyMsgId) {
+				RememberCopy(
+					Key(peerIdValue, itemIdBare),
+					Key(targetPeer.value, copyMsgId));
+				if (session->data().message(targetPeer, MsgId(copyMsgId))) {
+					if (done) {
+						done();
+					}
+					return;
+				}
+				const auto peer = session->data().peerLoaded(targetPeer);
+				if (!peer) {
+					return;
+				}
+				session->api().requestMessageData(
+					peer,
+					MsgId(copyMsgId),
+					done);
+			},
+			[] {
+				Debug::Log(u"restore: backend has no copy either"_q);
+			});
+		return true;
 	}
 	const auto peerId = PeerId(copy->first);
 	const auto msgId = MsgId(copy->second);
@@ -527,6 +616,23 @@ bool LoadDbCopyFirst(
 	Debug::Log(u"restore: requesting copy message from server"_q);
 	session->api().requestMessageData(peer, msgId, std::move(done));
 	return true;
+}
+
+void EnqueueEditNotice(
+		not_null<Main::Session*> session,
+		not_null<HistoryItem*> item,
+		const QString &before,
+		const QString &after) {
+	const auto target = DbTarget(session);
+	if (!target || item->history()->peer->id == target) {
+		return;
+	}
+	const auto chatTitle = item->history()->peer->name();
+	auto text = u"✏️ Tahrirlangan xabar (%1)\n\nEski matn:\n%2\n\nYangi matn:\n%3"_q
+		.arg(chatTitle)
+		.arg(before.isEmpty() ? u"(matnsiz)"_q : before)
+		.arg(after.isEmpty() ? u"(matnsiz)"_q : after);
+	QueueEditNoticeInternal(session, target, std::move(text));
 }
 
 void RetryMedia(not_null<HistoryItem*> item) {

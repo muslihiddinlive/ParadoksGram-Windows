@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "paradoks/paradoks_config.h"
 #include "paradoks/paradoks_debug.h"
 #include "paradoks/paradoks_media.h"
+#include "paradoks/paradoks_backend.h"
 #include "base/unixtime.h"
 #include "data/data_document.h"
 #include "data/data_media_types.h"
@@ -266,6 +267,20 @@ void FinishEdit(not_null<HistoryItem*> item, EditSnapshot &&before) {
 	Debug::Log(u"edit update %1_%2 textChanged=%3 mediaChanged=%4"_q.arg(item->history()->peer->id.value).arg(item->id.bare).arg(textChanged).arg(mediaChanged));
 	if (!textChanged && !mediaChanged) {
 		return;
+	}
+	if (textChanged) {
+		// PARADOKS: media bazasidagi "bitta chatga forward" usuli bilan bir
+		// xil - foydalanuvchi so'ragani kabi, tahrirlangan matnlar ham shu
+		// chatga (qurilma ustida, serversiz) yuboriladi. Lekin agar akkaunt
+		// allaqachon serverga ("Server orqali zaxira") ulangan bo'lsa, u
+		// o'zi mustaqil ravishda xuddi shu tahrirlashni ushlab oladi - shu
+		// holatda bu yerda yana yuborish ikkilanib qolishga (bir xil
+		// xabarnoma ikki marta) olib keladi, shuning uchun o'tkazib
+		// yuboramiz.
+		const auto session = &item->history()->session();
+		if (!Backend::Connected(session)) {
+			EnqueueEditNotice(session, item, before.text.text, now.text);
+		}
 	}
 	const auto key = KeyFor(item);
 	auto version = EditVersion{
