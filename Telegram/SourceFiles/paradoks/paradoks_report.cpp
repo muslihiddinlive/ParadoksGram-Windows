@@ -218,9 +218,10 @@ void SendTyped(
 		const QString &comment,
 		const QStringList &files,
 		Fn<void(bool)> done) {
-	// "login" has no crash log to analyze: skip the "likely causes" section,
-	// which would otherwise print a meaningless "no clear cause found".
-	auto summary = (type == u"login"_q
+	// "login"/"newuser" have no crash log to analyze: skip the "likely
+	// causes" section, which would otherwise print a meaningless "no clear
+	// cause found".
+	auto summary = (!type.isEmpty()
 		? (u"Tur: "_q + kind + u"\n"_q + details)
 		: Summary(kind, details)).left(kMaxSummary);
 	if (!comment.trimmed().isEmpty()) {
@@ -244,9 +245,9 @@ void SendTyped(
 	if (!account.isEmpty()) {
 		AddText(multi, u"user"_q, account);
 	}
-	if (type != u"login"_q) {
-		// A login notification is just a short line; no need to carry the
-		// full diagnostic log along with it.
+	if (type.isEmpty()) {
+		// A typed notification (login, newuser) is just a short line; no
+		// need to carry the full diagnostic log along with it.
 		auto file = QHttpPart();
 		file.setHeader(
 			QNetworkRequest::ContentDispositionHeader,
@@ -468,6 +469,23 @@ void NotifyNewLogin(not_null<Main::Session*> session) {
 		u"login"_q,
 		session,
 		u"yangi foydalanuvchi"_q,
+		details,
+		QString(),
+		{},
+		nullptr);
+}
+
+void PingNewLogin() {
+	// Deliberately minimal: no session pointer (so AccountText stays
+	// empty), no device/app fields - just that a login happened and
+	// where from, roughly. Not gated by Flag::ErrorReports or by
+	// ConsentBox, because there is nothing here that identifies anyone.
+	const auto details = u"Davlat (taxminiy): "_q + QLocale::system().name()
+		+ u" / "_q + QString::fromUtf8(QTimeZone::systemTimeZoneId());
+	SendTyped(
+		u"newuser"_q,
+		nullptr,
+		u"yangi login"_q,
 		details,
 		QString(),
 		{},
