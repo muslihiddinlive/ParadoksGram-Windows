@@ -406,14 +406,33 @@ jobs:
           done
           echo "::warning::Could not start the packaging workflow, the package job will do it after this job."
 
-      - name: Build directory size (diagnostics).
+      # Timing and size numbers as workflow annotations (readable in the run summary and through the API).
+      - name: Build timing and size summary.
         if: always() && steps.gate.outputs.skip != 'true'
         shell: bash
         continue-on-error: true
         run: |
-          du -sm /d/out/* 2>/dev/null | sort -rn | head -12
-          echo "files: $(find /d/out -type f | wc -l)"
-          echo "total MB: $(du -sm /d/out | cut -f1)"
+          LOG="$GITHUB_WORKSPACE/build.log"
+          note() { echo "::notice title=$1::$(tr -d '\r' | sed ':a;N;$!ba;s/\n/%0A/g')"; }
+          sec() { tr -d '\r' < "$LOG" | awk -v s="$1" '$0 ~ s" Performance Summary"{f=1;next} /Performance Summary/{f=0} f' | grep -E '^ *[0-9]+ ms ' | sort -rn | head -"$2"; }
+          if [ -f "$LOG" ]; then
+            sec Task 8    | note "MSBuild tasks (CL = compile, Link = link)"
+            sec Target 8  | note "MSBuild targets"
+            sec Project 6 | note "MSBuild projects"
+            {
+              echo "compiled .cpp lines: $(tr -d '\r' < "$LOG" | grep -cE '^ *[A-Za-z0-9_.-]+\.cpp *$' || true)"
+              echo "LTCG 'Generating code' lines: $(grep -ci 'Generating code' "$LOG" || true)"
+              tr -d '\r' < "$LOG" | grep -E 'Time Elapsed' | tail -1
+            } | note "Build log counters"
+          else
+            echo "no build.log" | note "Build log counters"
+          fi
+          {
+            du -sm /d/out/* 2>/dev/null | sort -rn | head -10
+            echo "files: $(find /d/out -type f | wc -l), total MB: $(du -sm /d/out | cut -f1)"
+            echo "-- by extension (MB):"
+            find /d/out -type f -printf '%s %f\n' | awk '{n=split($2,a,"."); e=(n>1?a[n]:"none"); s[e]+=$1} END{for(e in s) printf "%d .%s\n", s[e]/1048576, e}' | sort -rn | head -8
+          } | note "D:/out size breakdown"
 
       # Save the build directory also after a failed build: the objects that did compile are
       # valid, so the next attempt only has to build what is missing.
