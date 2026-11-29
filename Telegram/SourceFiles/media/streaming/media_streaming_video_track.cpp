@@ -13,6 +13,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/concurrent_timer.h"
 #include "core/crash_reports.h"
 #include "base/debug_log.h"
+#include "base/options.h"
+
+#include <cstring>
 
 #ifdef Q_OS_MAC
 #include "media/streaming/media_streaming_native_frame_mac.h"
@@ -29,6 +32,69 @@ constexpr auto kFinishedPosition = std::numeric_limits<crl::time>::max();
 static_assert(kDisplaySkipped != kTimeUnknown);
 
 using ::Media::ValidFrameSize;
+
+const char kOptionNV12Compat[] = "streaming-nv12-compat";
+
+base::options::toggle OptionNV12Compat({
+	.id = kOptionNV12Compat,
+	.name = "NV12 video compatibility",
+	.description = "Convert hardware-decoded NV12 frames to planar"
+		" YUV420 before uploading them to OpenGL. Fixes green video"
+		" on GPUs where NV12 textures are not sampled correctly.",
+	.defaultValue = true,
+});
+
+// Copies an NV12 frame into planar YUV420P, reusing target buffers.
+[[nodiscard]] bool ConvertNV12ToYUV420(
+		not_null<AVFrame*> source,
+		FFmpeg::FramePointer &target) {
+	const auto width = source->width;
+	const auto height = source->height;
+	if (width <= 0
+		|| height <= 0
+		|| !source->data[0]
+		|| !source->data[1]
+		|| source->linesize[0] <= 0
+		|| source->linesize[1] <= 0) {
+		return false;
+	}
+	if (!target
+		|| !target->buf[0]
+		|| target->format != AV_PIX_FMT_YUV420P
+		|| target->width != width
+		|| target->height != height) {
+		target = FFmpeg::MakeFramePointer();
+		if (!target) {
+			return false;
+		}
+		target->format = AV_PIX_FMT_YUV420P;
+		target->width = width;
+		target->height = height;
+		if (av_frame_get_buffer(target.get(), 32) < 0) {
+			target = nullptr;
+			return false;
+		}
+	}
+	const auto dst = target.get();
+	for (auto y = 0; y != height; ++y) {
+		std::memcpy(
+			dst->data[0] + y * dst->linesize[0],
+			source->data[0] + y * source->linesize[0],
+			width);
+	}
+	const auto chromaWidth = AV_CEIL_RSHIFT(width, 1);
+	const auto chromaHeight = AV_CEIL_RSHIFT(height, 1);
+	for (auto y = 0; y != chromaHeight; ++y) {
+		const auto from = source->data[1] + y * source->linesize[1];
+		auto u = dst->data[1] + y * dst->linesize[1];
+		auto v = dst->data[2] + y * dst->linesize[2];
+		for (auto x = 0; x != chromaWidth; ++x) {
+			u[x] = from[2 * x];
+			v[x] = from[2 * x + 1];
+		}
+	}
+	return true;
+}
 
 [[nodiscard]] crl::time WorldTimeDelay(crl::time trackDelay, float64 speed) {
 	if (trackDelay <= 0 || speed <= 0. || speed == 1.) {
@@ -521,9 +587,15 @@ void VideoTrackObject::rasterizeFrame(not_null<Frame*> frame) {
 	} else {
 		frame->transferred = nullptr;
 	}
-	const auto frameWithData = frame->transferred
+	auto frameWithData = frame->transferred
 		? frame->transferred.get()
 		: frame->decoded.get();
+	if (frameWithData->format == AV_PIX_FMT_NV12
+		&& !requireARGB32()
+		&& OptionNV12Compat.value()
+		&& ConvertNV12ToYUV420(frameWithData, frame->planar)) {
+		frameWithData = frame->planar.get();
+	}
 	if ((frameWithData->format == AV_PIX_FMT_YUV420P
 		|| frameWithData->format == AV_PIX_FMT_NV12) && !requireARGB32()) {
 		const auto nv12 = (frameWithData->format == AV_PIX_FMT_NV12);

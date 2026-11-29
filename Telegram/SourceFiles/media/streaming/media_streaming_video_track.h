@@ -83,6 +83,7 @@ private:
 	struct Frame {
 		FFmpeg::FramePointer decoded = FFmpeg::MakeFramePointer();
 		FFmpeg::FramePointer transferred;
+		FFmpeg::FramePointer planar; // NV12 -> YUV420P copy.
 		QImage original;
 		FrameYUV yuv;
 		NativeFrame nativeFrame;

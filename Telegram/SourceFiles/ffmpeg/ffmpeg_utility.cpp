@@ -17,6 +17,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #endif // !Q_OS_WIN && !Q_OS_MAC
 
 #include <QImage>
+#include <QThread>
 #include <cmath>
 #include <cstdlib>
 #include <limits>
@@ -65,6 +66,18 @@ base::options::option<int> OptionFFmpegThreadCount({
 	.id = kOptionFFmpegThreadCount,
 	.name = "Video decoding thread count",
 	.description = "Override FFmpeg's thread pool thread count.",
+});
+
+const char kOptionFFmpegFastDecode[] = "ffmpeg-fast-decode";
+
+base::options::toggle OptionFFmpegFastDecode({
+	.id = kOptionFFmpegFastDecode,
+	.name = "Fast video decoding (weak PCs)",
+	.description = "Skip the deblocking filter on non-reference"
+		" frames and use a cheaper color conversion. Slightly lower"
+		" quality, noticeably less CPU. On by default for CPUs with"
+		" 4 threads or fewer.",
+	.defaultValue = (QThread::idealThreadCount() <= 4),
 });
 
 using GetFormatMethod = enum AVPixelFormat(*)(
@@ -502,6 +515,12 @@ CodecPointer MakeCodecPointer(CodecDescriptor descriptor) {
 			0);
 	}
 	av_opt_set_int(context, "refcounted_frames", 1, 0);
+	if (OptionFFmpegFastDecode.value()
+		&& context->codec_type == AVMEDIA_TYPE_VIDEO) {
+		// Deblocking of non-reference frames can be skipped without
+		// error propagation, it saves CPU on weak machines.
+		context->skip_loop_filter = AVDISCARD_NONREF;
+	}
 
 	const auto codec = FindDecoder(context);
 	if (!codec) {
@@ -587,7 +606,7 @@ SwscalePointer MakeSwscalePointer(
 		dstSize.width(),
 		dstSize.height(),
 		AVPixelFormat(dstFormat),
-		0,
+		OptionFFmpegFastDecode.value() ? SWS_BILINEAR : 0,
 		nullptr,
 		nullptr,
 		nullptr);
