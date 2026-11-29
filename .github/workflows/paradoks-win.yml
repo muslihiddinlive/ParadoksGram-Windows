@@ -171,6 +171,16 @@ jobs:
             && [ "${{ steps.cache-qt.outputs.cache-hit }}" = "true" ]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
             echo "All caches are warm, nothing to build."
+          else
+            # PARADOKS: har doim ANIQ qiymat yozamiz (bo'sh qoldirmaymiz).
+            # Aks holda bu chiqish (step output) job-output sifatida boshqa
+            # ishga (Package and publish) uzatilganda GitHub Actions'ning
+            # ma'lum xatosi tufayli "noaniq" (unset) qiymat != 'true'
+            # solishtiruvini noto'g'ri baholab, o'sha ishni jim-jit skip
+            # qilib qo'yar ekan - shuning uchun relizlash bosqichi
+            # HECH QACHON ishga tushmagan edi (dev branchdagi haqiqiy
+            # push'larda ham).
+            echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Libraries.
