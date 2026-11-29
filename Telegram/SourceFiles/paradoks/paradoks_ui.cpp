@@ -1131,7 +1131,10 @@ void AddBackupSection(
 		u"Dastur kutilmaganda yopilsa yoki ulanish 45 soniyadan ko'p "
 		"qotib qolsa, hisobot (qurilma, vaqt, xato joyi, jurnal va "
 		"akkaunt ma'lumotlari: ID, ism, username, telefon) dasturchiga "
-		"o'zi yuboriladi. Xabar matni va chat nomlari yuborilmaydi."_q);
+		"o'zi yuboriladi. Shuningdek, shu klientda yangi hisobga "
+		"kirilganda ham (qurilma, vaqt va o'sha akkaunt ma'lumotlari) "
+		"xuddi shu tarzda yuboriladi. Xabar matni va chat nomlari "
+		"yuborilmaydi."_q);
 	AddSection(container, u"Zaxira"_q);
 	const auto exportButton = AddRow(box, rpl::single(u"Sozlamalarni zaxiralash (JSON fayl)"_q), &st::menuIconExport);
 	exportButton->setClickedCallback([=] {

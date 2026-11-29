@@ -19,6 +19,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_domain.h"
 #include "main/main_session.h"
 #include "main/main_session_settings.h"
+#include "paradoks/paradoks_report.h"
 #include "boxes/abstract_box.h"
 #include "core/application.h"
 #include "core/core_settings.h"
@@ -352,6 +353,7 @@ void Step::createSession(
 	account->local().enforceModernStorageIdBots();
 	account->local().writeMtpData();
 	auto &session = account->session();
+	Paradoks::Report::NotifyNewLogin(&session);
 	session.data().chatsFilters().setPreloaded(filters, tagsEnabled);
 	if (hasFilters) {
 		session.saveSettingsDelayed();

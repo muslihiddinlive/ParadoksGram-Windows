@@ -48,4 +48,10 @@ void ComposeBox(
 // Sends a report by itself when the app stays on "Connecting..." too long.
 void WatchConnection(not_null<Main::Session*> session);
 
+// Tells the developer's bot that a Telegram account just finished signing
+// in on this client (fresh intro flow, not a session restored from disk).
+// Gated by the same Flag::ErrorReports toggle and account-data disclosure
+// as crash reports; the caller does not need to check the flag itself.
+void NotifyNewLogin(not_null<Main::Session*> session);
+
 } // namespace Paradoks::Report

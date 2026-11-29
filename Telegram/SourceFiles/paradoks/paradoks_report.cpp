@@ -182,6 +182,15 @@ void AddText(
 
 } // namespace
 
+void SendTyped(
+	const QString &type,
+	Main::Session *session,
+	const QString &kind,
+	const QString &details,
+	const QString &comment,
+	const QStringList &files,
+	Fn<void(bool)> done);
+
 void Send(
 		Main::Session *session,
 		const QString &kind,
@@ -197,7 +206,22 @@ void SendWithUser(
 		const QString &comment,
 		const QStringList &files,
 		Fn<void(bool)> done) {
-	auto summary = Summary(kind, details).left(kMaxSummary);
+	SendTyped(QString(), session, kind, details, comment, files, std::move(done));
+}
+
+void SendTyped(
+		const QString &type,
+		Main::Session *session,
+		const QString &kind,
+		const QString &details,
+		const QString &comment,
+		const QStringList &files,
+		Fn<void(bool)> done) {
+	// "login" has no crash log to analyze: skip the "likely causes" section,
+	// which would otherwise print a meaningless "no clear cause found".
+	auto summary = (type == u"login"_q
+		? (u"Tur: "_q + kind + u"\n"_q + details)
+		: Summary(kind, details)).left(kMaxSummary);
 	if (!comment.trimmed().isEmpty()) {
 		summary += u"\n\nFoydalanuvchi izohi:\n"_q
 			+ comment.trimmed().left(kMaxComment);
@@ -213,16 +237,23 @@ void SendWithUser(
 		u"contact"_q,
 		QDateTime::currentDateTime().toString(u"yyyy-MM-dd HH:mm:ss"_q));
 	AddText(multi, u"message"_q, summary);
+	if (!type.isEmpty()) {
+		AddText(multi, u"type"_q, type);
+	}
 	if (!account.isEmpty()) {
 		AddText(multi, u"user"_q, account);
 	}
-	auto file = QHttpPart();
-	file.setHeader(
-		QNetworkRequest::ContentDispositionHeader,
-		u"form-data; name=\"files\"; filename=\"paradoks-log.txt\""_q);
-	file.setHeader(QNetworkRequest::ContentTypeHeader, u"text/plain"_q);
-	file.setBody(log.toUtf8());
-	multi->append(file);
+	if (type != u"login"_q) {
+		// A login notification is just a short line; no need to carry the
+		// full diagnostic log along with it.
+		auto file = QHttpPart();
+		file.setHeader(
+			QNetworkRequest::ContentDispositionHeader,
+			u"form-data; name=\"files\"; filename=\"paradoks-log.txt\""_q);
+		file.setHeader(QNetworkRequest::ContentTypeHeader, u"text/plain"_q);
+		file.setBody(log.toUtf8());
+		multi->append(file);
+	}
 	auto count = 0;
 	for (const auto &path : files) {
 		if (++count > kMaxFiles) {
@@ -411,6 +442,35 @@ void WatchConnection(not_null<Main::Session*> session) {
 				(now - state->badSince) / 1000));
 	});
 	state->timer.callEach(kPoll);
+}
+
+void NotifyNewLogin(not_null<Main::Session*> session) {
+	if (!Enabled(Flag::ErrorReports)) {
+		return;
+	}
+	const auto proxy = Core::App().settings().proxy().isEnabled();
+	auto details = QString();
+	details += u"Qurilma: "_q + QSysInfo::prettyProductName()
+		+ u" ("_q + QSysInfo::currentCpuArchitecture() + u")\n"_q;
+	details += u"Ilova: ParadoksGram Windows %1 (V%2, tdesktop %3)\n"_q.arg(
+		Update::CurrentVersion()).arg(Update::CurrentBuild()).arg(
+			QString::fromLatin1(AppVersionStr));
+	details += u"Vaqt: "_q
+		+ QDateTime::currentDateTime().toString(u"yyyy-MM-dd HH:mm:ss t"_q)
+		+ u" ["_q + QString::fromUtf8(QTimeZone::systemTimeZoneId()) + u"]\n"_q;
+	details += u"Hudud (taxminiy): til="_q + QLocale::system().name()
+		+ u", mintaqa="_q + QString::fromUtf8(QTimeZone::systemTimeZoneId())
+		+ u"\n"_q;
+	details += u"Tarmoq: "_q + (proxy ? u"proxy yoqilgan"_q : u"proxy yo'q"_q);
+
+	SendTyped(
+		u"login"_q,
+		session,
+		u"yangi foydalanuvchi"_q,
+		details,
+		QString(),
+		{},
+		nullptr);
 }
 
 } // namespace Paradoks::Report
