@@ -441,7 +441,17 @@ jobs:
   package:
     name: Package and publish
     needs: windows
-    if: ${{ needs.windows.result == 'success' && needs.windows.outputs.skip != 'true' }}
+    # PARADOKS: avval `needs.windows.outputs.skip != 'true'` orqali
+    # tekshirilgan edi, lekin bu ikki ish o'rtasida output uzatish
+    # GitHub Actions'ning platforma darajasidagi nosozligi tufayli
+    # (steps.gate.outputs.skip'ni ANIQ "false" qilib yozsak ham)
+    # ishonchsiz chiqdi - shu sabab bu bosqich har doim sirli tarzda
+    # skip bo'lib qolar edi. "skip=true" FAQAT schedule orqali, keshni
+    # yangilash uchungina sodir bo'lgan ishga tushirishda yoziladi
+    # (gate step'ga qarang), shuning uchun endi o'sha bitta shartni
+    # ish-oralig'idagi output'ga umuman tayanmasdan, to'g'ridan-to'g'ri
+    # shu yerning o'z event turidan tekshiramiz.
+    if: ${{ needs.windows.result == 'success' && github.event_name != 'schedule' }}
     runs-on: windows-latest
     timeout-minutes: 60
     concurrency:
