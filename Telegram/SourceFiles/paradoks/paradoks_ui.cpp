@@ -1819,11 +1819,47 @@ void AddEditHistoryAction(
 	if (versions.empty()) {
 		const auto edited = item->Has<HistoryMessageEdited>()
 			&& !item->hideEditedBadge();
+		const auto fallbackText = u"Bu xabar ParadoksGram kuzatuvidan oldin "
+			"tahrirlangan, eski matni saqlanmagan. Keyingi tahrirlar "
+			"saqlanadi."_q;
+		const auto session = &item->history()->session();
+		const auto peerId = item->history()->peer->id;
+		const auto msgIdBare = item->id.bare;
 		menu->addAction(u"Tahrirlar tarixi (0)"_q, [=] {
-			show->showToast(edited
-				? u"Bu xabar ParadoksGram kuzatuvidan oldin tahrirlangan, "
-					"eski matni saqlanmagan. Keyingi tahrirlar saqlanadi."_q
-				: u"Bu xabar tahrirlanmagan."_q);
+			if (!edited || !Backend::Connected(session)) {
+				show->showToast(edited
+					? fallbackText
+					: u"Bu xabar tahrirlanmagan."_q);
+				return;
+			}
+			// PARADOKS: lokalda (shu qurilmada) tarix yo'q - masalan
+			// tahrirlash qurilma o'chiq paytida yoki boshqa qurilmada
+			// sodir bo'lgan bo'lishi mumkin. Serverdan so'raymiz -
+			// foydalanuvchi aynan shuni so'ragan edi: "keyinchalik
+			// akkauntga kirsa, boshqa qurilmadan ham ko'rinishi kerak".
+			Backend::LookupEdits(
+				session,
+				PeerId(peerId),
+				msgIdBare,
+				[=](std::vector<EditVersion> remote) {
+					if (remote.empty()) {
+						show->showToast(fallbackText);
+						return;
+					}
+					const auto resolved = session->data().message(
+						peerId,
+						MsgId(msgIdBare));
+					if (!resolved) {
+						show->showToast(fallbackText);
+						return;
+					}
+					show->showBox(Box(
+						EditsBox,
+						std::move(remote),
+						resolved->originalText(),
+						true));
+				},
+				[=] { show->showToast(fallbackText); });
 		}, &st::menuIconInfo);
 		return;
 	}

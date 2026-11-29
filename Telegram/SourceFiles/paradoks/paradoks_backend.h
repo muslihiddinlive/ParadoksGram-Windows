@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "paradoks/paradoks_store.h"
+
 namespace Main {
 class Session;
 } // namespace Main
@@ -67,6 +69,17 @@ void LookupCopy(
 	PeerId sourceChatId,
 	int64 msgId,
 	Fn<void(PeerId targetChatId, int64 copyMsgId)> found,
+	Fn<void()> notFound);
+
+// PARADOKS: xabar tahrirlari tarixini serverdan so'raydi - foydalanuvchi
+// ("keyinchalik akkauntga kirsa, boshqa qurilmadan ham ko'rsin" deganidek)
+// qurilma o'chiq paytida sodir bo'lgan tahrirlashni ham shu orqali ko'ra
+// oladi, lokal (qurilmadagi) tarix bo'sh bo'lsa ham.
+void LookupEdits(
+	not_null<Main::Session*> session,
+	PeerId chatId,
+	int64 msgId,
+	Fn<void(std::vector<EditVersion>)> found,
 	Fn<void()> notFound);
 
 } // namespace Paradoks::Backend

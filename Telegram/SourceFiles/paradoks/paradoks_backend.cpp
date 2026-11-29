@@ -15,6 +15,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_peer_id.h"
 #include "main/main_session.h"
 
+#include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 #include <QtCore/QUrl>
@@ -425,6 +426,47 @@ void LookupCopy(
 			result.value(u"copy_msg_id"_q).toDouble());
 		if (found) {
 			found(PeerFromMarkedChatId(targetMarked), copyMsgId);
+		}
+	});
+}
+
+void LookupEdits(
+		not_null<Main::Session*> session,
+		PeerId chatId,
+		int64 msgId,
+		Fn<void(std::vector<EditVersion>)> found,
+		Fn<void()> notFound) {
+	if (Url().isEmpty()) {
+		if (notFound) {
+			notFound();
+		}
+		return;
+	}
+	const auto path = u"/sessions/%1/edits?chat_id=%2&msg_id=%3"_q
+		.arg(UserKey(session))
+		.arg(MarkedChatId(chatId))
+		.arg(msgId);
+	GetJson(path, [=](QJsonObject result, int status) {
+		if (status < 200
+			|| status >= 300
+			|| !result.value(u"found"_q).toBool()) {
+			if (notFound) {
+				notFound();
+			}
+			return;
+		}
+		auto versions = std::vector<EditVersion>();
+		const auto array = result.value(u"versions"_q).toArray();
+		versions.reserve(array.size());
+		for (const auto &entryValue : array) {
+			const auto entry = entryValue.toObject();
+			auto version = EditVersion();
+			version.date = TimeId(entry.value(u"ts"_q).toDouble());
+			version.text = entry.value(u"before"_q).toString();
+			versions.push_back(std::move(version));
+		}
+		if (found) {
+			found(std::move(versions));
 		}
 	});
 }
