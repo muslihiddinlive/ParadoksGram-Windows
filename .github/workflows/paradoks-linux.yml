@@ -1,0 +1,205 @@
+name: ParadoksGram Linux x86_64.
+
+# Builds ParadoksGram for Linux x86_64 inside the official Rocky Linux 8 build environment
+# (old glibc 2.28, so the result runs on Mint, Ubuntu, Debian, Fedora, Arch, ...).
+# Baseline x86-64 code (no -march flags): runs on old CPUs without AVX too.
+#
+# The ~50 library stages (Qt, ffmpeg, WebRTC, ...) are cached in GHCR, one cache per big target.
+# A cold run can take many hours; every finished target is saved, so just re-run after a timeout.
+
+on:
+  workflow_dispatch:
+    inputs:
+      clean_build:
+        description: 'Ignore the library cache and rebuild everything (hours)'
+        type: boolean
+        default: false
+      lto:
+        description: 'Build libraries with LTO (faster binary, much heavier build; changes the cache)'
+        type: boolean
+        default: false
+  push:
+    branches:
+      - linux
+    paths:
+      - '.github/workflows/paradoks-linux.yml'
+      - 'Telegram/build/docker/**'
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: paradoks-linux
+  cancel-in-progress: false
+
+jobs:
+  linux:
+    name: Linux x86_64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+
+    env:
+      LTO_FLAG: ${{ (github.event.inputs.lto == 'true') && '1' || '' }}
+      CLEAN: ${{ github.event.inputs.clean_build == 'true' && '1' || '' }}
+
+    steps:
+      - name: Free disk space.
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/share/swift \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/julia* || true
+          sudo docker image prune --all --force || true
+          df -h /
+
+      - name: Clone.
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - uses: docker/setup-buildx-action@v3
+        name: Buildx.
+
+      - uses: docker/login-action@v3
+        name: Log in to GHCR.
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Generate the build environment Dockerfile.
+        run: |
+          python3 -m pip install --quiet jinja2
+          # An empty value means "off" for gen_dockerfile.py.
+          DEBUG= MINSIZE= ASAN= LTO="$LTO_FLAG" JOBS="$(nproc)" \
+            python3 Telegram/build/docker/centos_env/gen_dockerfile.py > "$RUNNER_TEMP/Dockerfile.gen"
+          grep -c "^FROM" "$RUNNER_TEMP/Dockerfile.gen"
+          grep -m1 "^ENV CFLAGS" "$RUNNER_TEMP/Dockerfile.gen" | cut -c1-200
+
+      # Targets are built one by one and each saves its own cache when it finishes, so a timeout
+      # in a later target does not lose the earlier ones.
+      - name: Build the libraries.
+        run: |
+          set -euo pipefail
+          OWNER="${GITHUB_REPOSITORY_OWNER,,}"
+          IMAGE="ghcr.io/$OWNER/paradoksgram-env"
+          TARGETS="ffmpeg qt webrtc final"
+
+          FROM_ARGS=()
+          if [ -z "$CLEAN" ]; then
+            for t in $TARGETS; do
+              FROM_ARGS+=(--cache-from "type=registry,ref=$IMAGE:cache-$t")
+            done
+          fi
+
+          for t in $TARGETS; do
+            echo "::group::Target $t"
+            ARGS=(-f "$RUNNER_TEMP/Dockerfile.gen" --progress=plain)
+            if [ "$t" = "final" ]; then
+              ARGS+=(--load -t tdesktop:centos_env)
+            else
+              ARGS+=(--target "$t")
+            fi
+            docker buildx build "${ARGS[@]}" "${FROM_ARGS[@]}" \
+              --cache-to "type=registry,ref=$IMAGE:cache-$t,mode=max,compression=zstd,oci-mediatypes=true,image-manifest=true,ignore-error=true" \
+              . 2>&1 | tee -a "$GITHUB_WORKSPACE/libraries.log"
+            echo "::endgroup::"
+            df -h /
+          done
+
+      - name: Choose API credentials.
+        shell: bash
+        env:
+          API_ID: ${{ secrets.TDESKTOP_API_ID }}
+          API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
+        run: |
+          if [ -n "$API_ID" ] && [ -n "$API_HASH" ]; then
+            echo "TDESKTOP_BUILD_API=-D TDESKTOP_API_ID=$API_ID -D TDESKTOP_API_HASH=$API_HASH" >> "$GITHUB_ENV"
+          else
+            echo "No API secrets, using the test credentials."
+            echo "TDESKTOP_BUILD_API=-D TDESKTOP_API_TEST=ON" >> "$GITHUB_ENV"
+          fi
+
+      - name: Ads server address.
+        shell: bash
+        env:
+          ADS_SERVER_URL: ${{ vars.ADS_SERVER_URL || secrets.ADS_SERVER_URL }}
+        run: |
+          FILE="Telegram/SourceFiles/paradoks/paradoks_ads_server.h"
+          URL="$(printf '%s' "$ADS_SERVER_URL" | tr -d '\r\n"\\ ')"
+          if [ -n "$URL" ] && [ -d "$(dirname "$FILE")" ]; then
+            printf '#pragma once\n#define PARADOKS_AD_SERVER "%s"\n' "$URL" > "$FILE"
+            echo "Own ads server address is set."
+          else
+            echo "ADS_SERVER_URL is empty, own ads stay off."
+          fi
+
+      - name: ParadoksGram build.
+        run: |
+          set -euo pipefail
+          sudo chmod -R a+rwX "$GITHUB_WORKSPACE"
+          docker run --rm -v "$GITHUB_WORKSPACE:/usr/src/tdesktop" -e CONFIG=Release -e KEEP_GOING=1 \
+            tdesktop:centos_env bash -c "git config --global --add safe.directory '*' && \
+            /usr/src/tdesktop/Telegram/build/docker/centos_env/build.sh \
+              $TDESKTOP_BUILD_API \
+              -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON \
+              -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON \
+              -D PARADOKS_BUILD_NUMBER=$GITHUB_RUN_NUMBER" 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+
+      - name: Report errors.
+        if: failure()
+        run: |
+          set +e +o pipefail
+          enc() { sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}'; }
+          for name in libraries build; do
+            f="$GITHUB_WORKSPACE/$name.log"
+            [ -f "$f" ] || continue
+            errs=$(grep -aE 'error:|fatal error|CMake Error|FAILED|ERROR:' "$f" | sort -u | head -n 40 | enc)
+            tail=$(tail -n 30 "$f" | enc)
+            echo "::error title=$name.log errors::$errs"
+            echo "::error title=$name.log tail::$tail"
+          done
+          exit 0
+
+      - name: Package (portable tar.xz).
+        run: |
+          set -euo pipefail
+          bin=$(find out -maxdepth 3 -type f -name Telegram -perm -u+x | head -n 1)
+          echo "Binary: $bin"
+          file "$bin" || true
+          mkdir -p pkg/ParadoksGram
+          cp "$bin" pkg/ParadoksGram/ParadoksGram
+          strip --strip-unneeded pkg/ParadoksGram/ParadoksGram || true
+          icon=$(ls Telegram/Resources/art/icon256.png 2>/dev/null || true)
+          [ -n "$icon" ] && cp "$icon" pkg/ParadoksGram/paradoksgram.png || true
+          cat > pkg/ParadoksGram/README.txt <<'TXT'
+          ParadoksGram for Linux x86_64 (portable).
+          Run: ./ParadoksGram
+          Needs no installation. Works on any x86_64 Linux with glibc 2.28 or newer.
+          TXT
+          sed -i 's/^          //' pkg/ParadoksGram/README.txt
+          ls -la pkg/ParadoksGram
+          (cd pkg && tar -cJf "../ParadoksGram-linux-x86_64-$GITHUB_RUN_NUMBER.tar.xz" ParadoksGram)
+          ls -lh ParadoksGram-linux-x86_64-*.tar.xz
+          echo "--- needed shared libraries (dlopen-ed ones are not listed):"
+          ldd pkg/ParadoksGram/ParadoksGram || true
+          echo "--- highest glibc symbol version used:"
+          objdump -T pkg/ParadoksGram/ParadoksGram | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1 || true
+
+      - uses: actions/upload-artifact@v7
+        name: Upload the tar.xz.
+        with:
+          name: ParadoksGram-linux-x86_64-${{ github.run_number }}
+          path: ParadoksGram-linux-x86_64-*.tar.xz
+          retention-days: 14
+          compression-level: 0
+
+      - uses: actions/upload-artifact@v7
+        name: Upload logs.
+        if: always()
+        with:
+          name: linux-logs-${{ github.run_number }}
+          path: |
+            libraries.log
+            build.log
+          retention-days: 7
+          if-no-files-found: ignore
