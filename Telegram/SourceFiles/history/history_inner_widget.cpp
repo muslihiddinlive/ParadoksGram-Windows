@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/history_inner_widget.h"
 
+#include "paradoks/paradoks_translit.h"
+
 #include "api/api_polls.h"
 #include "chat_helpers/stickers_emoji_pack.h"
 #include "core/application.h"
@@ -3443,6 +3445,19 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 						hasCopyRestrictionForSelected()));
 				}, &st::menuIconTranslate);
 			}
+			if (item
+				&& !hasCopyRestrictionForSelected()
+				&& Paradoks::Translit::Useful(selectedText.rich.text)) {
+				const auto text = selectedText.rich.text;
+				_menu->addAction(
+					Paradoks::Translit::ActionTitle(text),
+					[=] {
+						_controller->show(Box(
+							Paradoks::Translit::ConvertBox,
+							text));
+					},
+					&st::menuIconTranslate);
+			}
 		}
 		addItemActions(item, item);
 		if (!selectedState.count) {
@@ -3610,6 +3625,19 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 						hasCopyRestrictionForSelected()));
 				}, &st::menuIconTranslate);
 			}
+			if (item
+				&& !hasCopyRestrictionForSelected()
+				&& Paradoks::Translit::Useful(selectedText.rich.text)) {
+				const auto text = selectedText.rich.text;
+				_menu->addAction(
+					Paradoks::Translit::ActionTitle(text),
+					[=] {
+						_controller->show(Box(
+							Paradoks::Translit::ConvertBox,
+							text));
+					},
+					&st::menuIconTranslate);
+			}
 			const auto editItem = [&]() -> HistoryItem* {
 				const auto view = (item && item->groupId())
 					? viewByItem(item)
@@ -3723,6 +3751,25 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 									translate,
 									hasRestriction));
 							}, &st::menuIconTranslate);
+						}
+					}
+					if (!hasRestriction
+						&& (view->hasVisibleText() || mediaHasTextForCopy)) {
+						const auto original = mediaHasTextForCopy
+							? (HistoryView::TransribedText(item)
+								.append('\n')
+								.append(item->originalText()))
+							: item->originalText();
+						if (Paradoks::Translit::Useful(original.text)) {
+							const auto text = original.text;
+							_menu->addAction(
+								Paradoks::Translit::ActionTitle(text),
+								[=] {
+									_controller->show(Box(
+										Paradoks::Translit::ConvertBox,
+										text));
+								},
+								&st::menuIconTranslate);
 						}
 					}
 				}

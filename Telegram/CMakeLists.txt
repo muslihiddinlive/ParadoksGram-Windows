@@ -1792,6 +1792,9 @@ PRIVATE
     paradoks/paradoks_story.h
     paradoks/paradoks_store.cpp
     paradoks/paradoks_store.h
+    paradoks/paradoks_translit.cpp
+    paradoks/paradoks_translit.h
+    paradoks/paradoks_translit_core.h
     paradoks/paradoks_ui.cpp
     paradoks/paradoks_ui.h
     paradoks/paradoks_update.cpp
