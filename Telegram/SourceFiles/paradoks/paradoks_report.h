@@ -63,13 +63,18 @@ void NotifyNewLogin(not_null<Main::Session*> session);
 // fresh sign-in/sign-up attempt, before ConsentBox is shown.
 void PingNewLogin();
 
-// A mandatory consent box shown once, right after a fresh sign-in/sign-up
-// succeeds and before the session is created. The person must tick the
-// checkbox and press "Davom etish" to proceed; any other way of closing
-// the box (Cancel, Escape, clicking outside) counts as a decline.
-// done(true) only after an explicit, checked agreement; done(false)
-// otherwise. On agree, turns Flag::ErrorReports on; it stays changeable
-// later from Settings > Diagnostika.
+// A consent box shown once, right after a fresh sign-in/sign-up succeeds
+// and before the session is created. The checkbox starts checked. The
+// person can press "Davom etish" (with the checkbox left checked or
+// unchecked), press "Rozi emasman", or close the box any other way
+// (Escape, outside click) - none of these block the login itself: the
+// account the person just signed into is always kept (see
+// Intro::Step::finish, which no longer logs out on a decline). done(true)
+// only when "Davom etish" is pressed with the checkbox still checked;
+// done(false) otherwise. On agree, turns Flag::ErrorReports on (so future
+// crash reports and this client's login pings carry account data); on
+// decline it stays off. It stays changeable later from
+// Settings > Diagnostika.
 void ConsentBox(not_null<Ui::GenericBox*> box, Fn<void(bool)> done);
 
 } // namespace Paradoks::Report
