@@ -323,11 +323,11 @@ void Step::finish(const MTPUser &user, QImage &&photo) {
 	// of the Flag::ErrorReports toggle.
 	Paradoks::Report::PingNewLogin();
 	Ui::show(Box(Paradoks::Report::ConsentBox, [=](bool accepted) {
-		if (!accepted) {
-			// No agreement, no login: undo the sign-in that just happened.
-			account->logOut();
-			return;
-		}
+		// The consent answer no longer gates login (see ConsentBox's own
+		// comment): it only decides Flag::ErrorReports, which ConsentBox
+		// already set before calling us. Continue creating the session
+		// either way.
+		(void)accepted;
 		if (!weak) {
 			// The step got destroyed while the box was open (navigated
 			// away); the account is still fresh and unused, log it out
