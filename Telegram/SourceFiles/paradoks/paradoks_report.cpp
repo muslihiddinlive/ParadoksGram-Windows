@@ -494,8 +494,6 @@ void PingNewLogin() {
 
 void ConsentBox(not_null<Ui::GenericBox*> box, Fn<void(bool)> done) {
 	box->setTitle(rpl::single(u"ParadoksGram: ma'lumotlarni yuborish"_q));
-	box->setCloseByEscape(false);
-	box->setCloseByOutsideClick(false);
 
 	box->addRow(object_ptr<Ui::FlatLabel>(
 		box,
@@ -503,27 +501,15 @@ void ConsentBox(not_null<Ui::GenericBox*> box, Fn<void(bool)> done) {
 		"kutilmaganda yopilganda, quyidagilar dasturchiga avtomatik "
 		"yuboriladi: qurilma, vaqt va akkaunt ma'lumotlari (ID, ism, "
 		"username, telefon). Xabar matni va chat nomlari hech qachon "
-		"yuborilmaydi. Buni keyin Sozlamalar > Diagnostika bo'limida "
-		"istalgan vaqtda o'chirib qo'yish mumkin."_q,
+		"yuborilmaydi. Xohlasangiz pastdagi katakchani o'chiring - "
+		"buni keyin ham Sozlamalar > Diagnostika bo'limida istalgan "
+		"vaqtda yoqib/o'chirib turish mumkin."_q,
 		st::boxLabel));
 
 	const auto checkbox = box->addRow(object_ptr<Ui::Checkbox>(
 		box,
 		u"Roziman"_q,
-		false));
-
-	const auto hint = box->addRow(object_ptr<Ui::FlatLabel>(
-		box,
-		u"Davom etish uchun katakchani belgilang."_q,
-		st::boxLabel));
-	hint->setTextColorOverride(st::boxTextFgError->c);
-	hint->hide();
-	checkbox->checkedChanges(
-	) | rpl::on_next([=](bool checked) {
-		if (checked) {
-			hint->hide();
-		}
-	}, checkbox->lifetime());
+		true));
 
 	struct State {
 		bool resolved = false;
@@ -532,22 +518,23 @@ void ConsentBox(not_null<Ui::GenericBox*> box, Fn<void(bool)> done) {
 	const auto state = box->lifetime().make_state<State>();
 
 	box->addButton(rpl::single(u"Davom etish"_q), [=] {
-		if (!checkbox->checked()) {
-			hint->show();
-			return;
-		}
 		state->resolved = true;
-		state->accepted = true;
+		state->accepted = checkbox->checked();
 		box->closeBox();
 	});
-	box->addButton(rpl::single(u"Bekor qilish"_q), [=] {
+	box->addButton(rpl::single(u"Rozi emasman"_q), [=] {
 		state->resolved = true;
 		state->accepted = false;
 		box->closeBox();
 	});
 
-	// Any other way of leaving the box (Escape, the delegate's own close
-	// path) is treated the same as pressing "Bekor qilish": done(false).
+	// This box no longer gates the login itself (see Intro::Step::finish):
+	// whichever way it closes, the account the person just signed into is
+	// kept. The only thing its answer decides is Flag::ErrorReports (and
+	// so whether future crash reports and this client's login pings carry
+	// account data). Closing any other way (Escape, outside click, the
+	// delegate's own close path) is treated the same as pressing "Rozi
+	// emasman": done(false).
 	box->boxClosing(
 	) | rpl::on_next([=] {
 		const auto accepted = state->resolved && state->accepted;
