@@ -1188,26 +1188,9 @@ void AddBackupSection(
 
 } // namespace
 
-namespace {
-
-// TEMPORARY diagnostics: how long each part of the settings page takes.
-// Written to paradoks_debug.log as "settings +<ms since open> <what>".
-crl::time SettingsMarkStart = 0;
-
-void SettingsMark(const QString &what, bool restart = false) {
-	const auto now = crl::now();
-	if (restart || !SettingsMarkStart) {
-		SettingsMarkStart = now;
-	}
-	Debug::Log(u"settings +%1ms %2"_q.arg(now - SettingsMarkStart).arg(what));
-}
-
-} // namespace
-
 void SettingsBox(
 		not_null<Ui::GenericBox*> box,
 		not_null<Window::SessionController*> controller) {
-	SettingsMark(u"start"_q, true);
 	box->setTitle(rpl::single(u"ParadoksGram"_q));
 	box->setWidth(st::boxWideWidth);
 	box->addButton(tr::lng_close(), [=] { box->closeBox(); });
@@ -1223,7 +1206,6 @@ void SettingsBox(
 			rpl::single(u"Funksiyani qidirish (nomi yoki tavsifi)..."_q)),
 		st::boxRowPadding);
 	AddHero(container);
-	SettingsMark(u"after hero"_q);
 
 	const auto updateTitle = [] {
 		const auto available = Update::AvailableBuild();
@@ -1299,7 +1281,6 @@ void SettingsBox(
 			"U keyingi ochilishda ishga tushadi yoki chatlar ro'yxati "
 			"pastidagi \"qayta oching\" tugmasini bosing."_q);
 	}
-	SettingsMark(u"section: Umumiy"_q);
 	AddSection(container, u"Umumiy"_q);
 	AddToggle(box, Flag::ShowId, u"ID ni ko'rsatish"_q);
 	AddToggle(
@@ -1331,7 +1312,6 @@ void SettingsBox(
 		"Serverga faqat reklama raqami, hodisa turi (ko'rildi / bosildi) va "
 		"tasodifiy anonim raqam yuboriladi, Telegram ma'lumotlaringiz emas."_q);
 
-	SettingsMark(u"section: Mini-app dasturchilari uchun"_q);
 	AddSection(container, u"Mini-app dasturchilari uchun"_q);
 	const auto devPanel = AddRow(
 		box,
@@ -1357,11 +1337,8 @@ void SettingsBox(
 		"yoqilsa, yangi ochilgan mini-appda o'ng tugma \u2192 Inspect "
 		"(yoki F12) Chrome DevTools'ni ochadi: Console, Network, Elements."_q);
 
-	SettingsMark(u"before backup section"_q);
 	AddBackupSection(box, controller);
-	SettingsMark(u"after backup section"_q);
 
-	SettingsMark(u"section: Ghost mode"_q);
 	AddSection(container, u"Ghost mode"_q);
 	const auto master = AddRow(box, rpl::single(u"Ghost mode (hammasi birga)"_q), &st::menuIconGhost);
 	master->toggleOn(
@@ -1413,14 +1390,12 @@ void SettingsBox(
 			})));
 	});
 
-	SettingsMark(u"section: Ilova ikonkasi"_q);
 	AddSection(container, u"Ilova ikonkasi"_q);
 	const auto iconButton = AddRow(box, rpl::single(u"Ikonkani almashtirish (Ghost / Telegram / Neon / Matrix)"_q), &st::menuIconPalette);
 	iconButton->setClickedCallback([=] {
 		controller->show(Box(Paradoks::AppIcon::PickerBox));
 	});
 
-	SettingsMark(u"section: Yuklash tezligi"_q);
 	AddSection(container, u"Yuklash tezligi"_q);
 	const auto speedLabel = box->lifetime().make_state<
 		rpl::variable<QString>>(SpeedLabel());
@@ -1626,7 +1601,6 @@ void SettingsBox(
 		"Yuklash buzilsa, yuklangan qismi saqlanadi va keyingi urinishda "
 		"davom etadi."_q);
 
-	SettingsMark(u"section: Ovoz effekti"_q);
 	AddSection(container, u"Ovoz effekti"_q);
 	const auto voiceTitle = [] {
 		return u"Ovozli xabar effekti: "_q
@@ -1660,7 +1634,6 @@ void SettingsBox(
 		u"Effektni tanlash uchun yuqoridagi qatorni bosing. "
 		"Effekt yangi yozilayotgan ovozli xabarlarga qo'llanadi."_q);
 
-	SettingsMark(u"section: Maxfiylik"_q);
 	AddSection(container, u"Maxfiylik"_q);
 	const auto hidden = AddRow(box, rpl::single(u"Yashirin chatlar"_q), &st::menuIconStealth);
 	hidden->setClickedCallback([=] {
@@ -1734,12 +1707,6 @@ void SettingsBox(
 		}
 		noMatch->toggle(searching && !any, anim::type::instant);
 	}, searchField->lifetime());
-
-	SettingsMark(u"built: all rows constructed"_q);
-	box->paintRequest(
-	) | rpl::take(6) | rpl::on_next([=] {
-		SettingsMark(u"paint event"_q);
-	}, box->lifetime());
 }
 
 void AddIdActions(
