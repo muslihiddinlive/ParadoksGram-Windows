@@ -530,33 +530,8 @@ void PaintGlassOverlay(
 		p.setPen(QPen(QColor(0, 0, 0, std::min(255, int(26 * strength))), 7.));
 		p.drawPath(path);
 		p.restore();
-		// Specular highlights where the glass curves (top left, bottom right).
-		const auto spot = std::min(rect.height(), 34.);
-		auto topSpot = QRadialGradient(
-			rect.topLeft() + QPointF(spot * 0.7, spot * 0.55),
-			spot);
-		topSpot.setColorAt(0., QColor(255, 255, 255, std::min(255, int(120 * strength))));
-		topSpot.setColorAt(1., QColor(255, 255, 255, 0));
-		p.setPen(Qt::NoPen);
-		p.setBrush(topSpot);
-		p.drawPath(path);
-		auto bottomSpot = QRadialGradient(
-			rect.bottomRight() - QPointF(spot * 0.7, spot * 0.55),
-			spot);
-		bottomSpot.setColorAt(0., QColor(255, 255, 255, std::min(255, int(70 * strength))));
-		bottomSpot.setColorAt(1., QColor(255, 255, 255, 0));
-		p.setBrush(bottomSpot);
-		p.drawPath(path);
-		if (Paradoks::GlassRefract() && refracted.isNull()) {
-			// Imitation of the water layer: a neutral wet sheen along the bottom.
-			auto wet = QLinearGradient(
-				QPointF(rect.left(), rect.bottom()),
-				QPointF(rect.left(), rect.bottom() - rect.height() * 0.45));
-			wet.setColorAt(0., QColor(255, 255, 255, std::min(255, int(55 * strength))));
-			wet.setColorAt(1., QColor(255, 255, 255, 0));
-			p.setBrush(wet);
-			p.drawPath(path);
-		}
+		// No specular spots or wet sheen: they whitened the bubble corners
+		// and hurt readability of the text near them.
 		// Thin neutral rim, a little cooler for received and red-white for deleted.
 		const auto rimColor = (role == 2)
 			? QColor(255, 205, 205)
