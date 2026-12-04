@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "paradoks/paradoks_viewer.h"
 
+#include "paradoks/paradoks_doccore.h"
 #include "data/data_document.h"
 #include "data/data_media_types.h"
 #include "data/data_session.h"
@@ -17,7 +18,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/popup_menu.h"
 #include "styles/style_menu_icons.h"
 
+#include <QtCore/QDateTime>
 #include <QtCore/QFile>
+#include <QtCore/QDir>
 #include <QtCore/QFileInfo>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QProcess>
@@ -31,6 +34,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QLineEdit>
+#include <QtWidgets/QMessageBox>
 #include <QtWidgets/QPlainTextEdit>
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QVBoxLayout>
@@ -38,6 +42,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <algorithm>
 #include <map>
+#include <memory>
 
 namespace Paradoks::Viewer {
 namespace {
@@ -49,6 +54,24 @@ constexpr auto kMaxLines = 40000;
 [[nodiscard]] bool IsOffice(const QString &ext) {
 	return (ext == u"docx"_q) || (ext == u"xlsx"_q) || (ext == u"pptx"_q)
 		|| (ext == u"odt"_q) || (ext == u"ods"_q) || (ext == u"odp"_q);
+}
+
+// Old binary formats, read by our own parsers (no zip inside).
+[[nodiscard]] bool IsBinaryDocument(const QString &ext) {
+	return (ext == u"doc"_q) || (ext == u"xls"_q) || (ext == u"ppt"_q)
+		|| (ext == u"rtf"_q);
+}
+
+// Source code and data files, shown with line numbers.
+[[nodiscard]] bool IsCode(const QString &ext) {
+	static const auto list = QStringList{
+		u"json"_q, u"xml"_q, u"html"_q, u"htm"_q, u"csv"_q, u"tsv"_q,
+		u"ini"_q, u"cfg"_q, u"yml"_q, u"yaml"_q, u"py"_q, u"js"_q,
+		u"ts"_q, u"java"_q, u"kt"_q, u"cpp"_q, u"h"_q, u"c"_q, u"cs"_q,
+		u"php"_q, u"sql"_q, u"bat"_q, u"sh"_q, u"css"_q, u"lua"_q,
+		u"go"_q, u"rs"_q, u"log"_q,
+	};
+	return list.contains(ext);
 }
 
 [[nodiscard]] bool IsPlain(const QString &ext) {
@@ -384,8 +407,48 @@ constexpr auto kMaxLines = 40000;
 	return text;
 }
 
+[[nodiscard]] QString FromUtf16(const std::u16string &text) {
+	return QString(
+		reinterpret_cast<const QChar*>(text.data()),
+		qsizetype(text.size()));
+}
+
+[[nodiscard]] Doc::Bytes ReadWhole(const QString &path) {
+	auto file = QFile(path);
+	if (!file.open(QIODevice::ReadOnly)) {
+		return {};
+	}
+	const auto data = file.readAll();
+	return Doc::Bytes(data.begin(), data.end());
+}
+
+[[nodiscard]] QString BinaryDocumentText(
+		const QString &path,
+		const QString &ext) {
+	auto bytes = ReadWhole(path);
+	if (bytes.empty()) {
+		return QString();
+	}
+	if (ext == u"rtf"_q) {
+		return FromUtf16(Doc::RtfToText(
+			std::string(bytes.begin(), bytes.end())));
+	}
+	auto cfb = Doc::Cfb();
+	if (!cfb.open(std::move(bytes))) {
+		return QString();
+	}
+	if (ext == u"doc"_q) {
+		return FromUtf16(Doc::DocToText(cfb));
+	} else if (ext == u"xls"_q) {
+		return FromUtf16(Doc::XlsToText(cfb));
+	}
+	return FromUtf16(Doc::PptToText(cfb));
+}
+
 [[nodiscard]] QString Extract(const QString &path, const QString &ext) {
-	if (ext == u"docx"_q) {
+	if (IsBinaryDocument(ext)) {
+		return BinaryDocumentText(path, ext);
+	} else if (ext == u"docx"_q) {
 		return DocxText(path);
 	} else if (ext == u"pptx"_q) {
 		return PptxText(path);
@@ -397,7 +460,11 @@ constexpr auto kMaxLines = 40000;
 	return PlainText(path, ext);
 }
 
-void ShowWindow(const QString &title, const QString &text) {
+void ShowWindow(
+		const QString &title,
+		const QString &text,
+		const QString &path,
+		bool code) {
 	const auto window = new QWidget();
 	window->setAttribute(Qt::WA_DeleteOnClose);
 	window->setWindowTitle(title + u" — ParadoksGram"_q);
@@ -420,6 +487,10 @@ void ShowWindow(const QString &title, const QString &text) {
 	const auto smaller = new QPushButton(u"A−"_q, window);
 	const auto bigger = new QPushButton(u"A+"_q, window);
 	const auto copy = new QPushButton(u"Nusxalash"_q, window);
+	const auto numbers = new QPushButton(u"#"_q, window);
+	numbers->setToolTip(u"Qator raqamlari"_q);
+	numbers->setVisible(code);
+	const auto about = new QPushButton(u"Fayl haqida"_q, window);
 	const auto words = text.split(
 		QRegularExpression(u"\\s+"_q),
 		Qt::SkipEmptyParts).size();
@@ -433,6 +504,8 @@ void ShowWindow(const QString &title, const QString &text) {
 	bar->addWidget(smaller);
 	bar->addWidget(bigger);
 	bar->addWidget(copy);
+	bar->addWidget(numbers);
+	bar->addWidget(about);
 	layout->addLayout(bar);
 	const auto edit = new QPlainTextEdit(window);
 	edit->setReadOnly(true);
@@ -475,7 +548,48 @@ void ShowWindow(const QString &title, const QString &text) {
 		edit->zoomIn(1);
 	});
 	QObject::connect(copy, &QPushButton::clicked, window, [=] {
-		QGuiApplication::clipboard()->setText(edit->toPlainText());
+		QGuiApplication::clipboard()->setText(text);
+	});
+	// Line numbers for code and data files (on by default there).
+	const auto numbered = std::make_shared<bool>(code);
+	const auto refresh = [=] {
+		if (!*numbered) {
+			edit->setPlainText(text);
+			return;
+		}
+		const auto lines = text.split('\n');
+		const auto width = QString::number(lines.size()).size();
+		auto result = QString();
+		result.reserve(text.size() + lines.size() * (width + 3));
+		for (auto i = 0; i != lines.size(); ++i) {
+			result += QString::number(i + 1).rightJustified(width)
+				+ u" │ "_q + lines[i] + '\n';
+		}
+		edit->setPlainText(result);
+	};
+	if (code) {
+		refresh();
+	}
+	QObject::connect(numbers, &QPushButton::clicked, window, [=] {
+		*numbered = !*numbered;
+		refresh();
+	});
+	QObject::connect(about, &QPushButton::clicked, window, [=] {
+		const auto info = QFileInfo(path);
+		const auto lines = text.count('\n') + 1;
+		QMessageBox::information(
+			window,
+			u"Fayl haqida"_q,
+			u"Nomi: %1\nTuri: %2\nHajmi: %3 KB\nO'zgargan: %4\n"
+			"Qatorlar: %5\nBelgilar: %6\nSo'zlar: %7\n\nJoylashuvi:\n%8"_q
+			.arg(info.fileName())
+			.arg(info.suffix().toUpper())
+			.arg(QString::number(info.size() / 1024.0, 'f', 1))
+			.arg(info.lastModified().toString(u"yyyy-MM-dd HH:mm"_q))
+			.arg(lines)
+			.arg(text.size())
+			.arg(words)
+			.arg(QDir::toNativeSeparators(info.absoluteFilePath())));
 	});
 	window->show();
 	window->raise();
@@ -494,7 +608,7 @@ void AddViewerAction(
 		return;
 	}
 	const auto ext = ExtOf(document->filename());
-	if (!IsOffice(ext) && !IsPlain(ext)) {
+	if (!IsOffice(ext) && !IsPlain(ext) && !IsBinaryDocument(ext)) {
 		return;
 	}
 	const auto session = &item->history()->session();
@@ -522,7 +636,7 @@ void AddViewerAction(
 			show->showToast(u"Faylni o'qib bo'lmadi yoki bo'sh"_q);
 			return;
 		}
-		ShowWindow(name, text);
+		ShowWindow(name, text, path, IsCode(ExtOf(name)));
 	}, &st::menuIconShowAll);
 }
 
