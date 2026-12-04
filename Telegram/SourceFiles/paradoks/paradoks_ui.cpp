@@ -349,7 +349,11 @@ void AddHero(not_null<Ui::VerticalLayout*> container) {
 		p.drawText(
 			QRect(0, 18 + kLogoSize + 38, hero->width(), 20),
 			Qt::AlignHCenter | Qt::AlignVCenter,
+			#ifdef Q_OS_WIN
 			u"Windows  \u2022  versiya %1"_q.arg(Update::CurrentVersion()));
+#else // Q_OS_WIN
+			u"Linux  \u2022  versiya %1"_q.arg(Update::CurrentVersion()));
+#endif // Q_OS_WIN
 	}, hero->lifetime());
 }
 

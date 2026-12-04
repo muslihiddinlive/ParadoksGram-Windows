@@ -50,12 +50,32 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 namespace Paradoks::Update {
 namespace {
 
+#ifdef Q_OS_WIN
 constexpr auto kReleasesUrl = "https://api.github.com/repos/"
 	"muslihiddinlive/ParadoksGram-Windows/releases?per_page=30";
 constexpr auto kDownloadPrefix = "https://github.com/"
 	"muslihiddinlive/ParadoksGram-Windows/releases/download/";
 constexpr auto kAssetName = "ParadoksGram-Windows-x64.zip";
 constexpr auto kSevenAssetName = "ParadoksGram-Windows-x64.7z";
+constexpr auto kUserAgent = "ParadoksGram-Windows";
+constexpr auto kReleasesPage
+	= "github.com/muslihiddinlive/ParadoksGram-Windows/releases";
+// Path of the program inside the unpacked archive (relative to "out").
+constexpr auto kBinaryInOut = "/Telegram.exe";
+#else // Q_OS_WIN
+// Linux builds are published by the ParadoksGram-Linux repository
+// (its own build numbers, one tar.xz archive, no 7z variant).
+constexpr auto kReleasesUrl = "https://api.github.com/repos/"
+	"muslihiddinlive/ParadoksGram-Linux/releases?per_page=30";
+constexpr auto kDownloadPrefix = "https://github.com/"
+	"muslihiddinlive/ParadoksGram-Linux/releases/download/";
+constexpr auto kAssetName = "ParadoksGram-Linux-x64.tar.xz";
+constexpr auto kSevenAssetName = "ParadoksGram-Linux-x64.none";
+constexpr auto kUserAgent = "ParadoksGram-Linux";
+constexpr auto kReleasesPage
+	= "github.com/muslihiddinlive/ParadoksGram-Linux/releases";
+constexpr auto kBinaryInOut = "/ParadoksGram/Telegram";
+#endif // Q_OS_WIN
 constexpr auto kMinExeSize = 5 * 1024 * 1024;
 constexpr auto kParallelMinSize = qint64(2 * 1024 * 1024);
 constexpr auto kParallelParts = 6;
@@ -153,7 +173,7 @@ struct State {
 	request.setRawHeader(
 		"Accept",
 		binary ? "application/octet-stream" : "application/vnd.github+json");
-	request.setRawHeader("User-Agent", "ParadoksGram-Windows");
+	request.setRawHeader("User-Agent", kUserAgent);
 	request.setAttribute(
 		QNetworkRequest::RedirectPolicyAttribute,
 		QNetworkRequest::NoLessSafeRedirectPolicy);
@@ -229,9 +249,11 @@ void SetProgress(int percent) {
 	Data().progress = percent;
 }
 
+#ifdef Q_OS_WIN
 [[nodiscard]] QString QuoteArg(const QString &text) {
 	return u"\""_q + QDir::toNativeSeparators(text) + u"\""_q;
 }
+#endif // Q_OS_WIN
 
 // Hidden PowerShell (CREATE_NO_WINDOW, but not DETACHED_PROCESS, so no
 // console windows pop up) waits for this process and swaps the exe.
@@ -274,14 +296,18 @@ bool LaunchApplyScript(
 	CloseHandle(info.hProcess);
 	return true;
 #else // Q_OS_WIN
-	Q_UNUSED(script);
-	Q_UNUSED(source);
-	Q_UNUSED(target);
-	Q_UNUSED(log);
-	return false;
+	// A detached /bin/sh script waits for this process and swaps the binary.
+	return QProcess::startDetached(u"/bin/sh"_q, {
+		script,
+		QString::number(QCoreApplication::applicationPid()),
+		source,
+		target,
+		log,
+	});
 #endif // Q_OS_WIN
 }
 
+#ifdef Q_OS_WIN
 void Apply(const std::shared_ptr<Job> &job) {
 	const auto source = job->dir + u"/out/Telegram.exe"_q;
 	auto exe = QFile(source);
@@ -340,6 +366,85 @@ void Apply(const std::shared_ptr<Job> &job) {
 	});
 }
 
+#else // Q_OS_WIN
+void Apply(const std::shared_ptr<Job> &job) {
+	const auto source = job->dir + u"/out"_q + QLatin1String(kBinaryInOut);
+	auto binary = QFile(source);
+	auto header = QByteArray();
+	if (binary.open(QIODevice::ReadOnly)) {
+		header = binary.read(4);
+		binary.close();
+	}
+	if (!QFileInfo::exists(source)
+		|| QFileInfo(source).size() < kMinExeSize
+		|| header != "\x7f" "ELF") {
+		job->fail(u"Arxiv ichida ParadoksGram fayli topilmadi yoki buzilgan."_q);
+		return;
+	}
+
+	const auto target = QCoreApplication::applicationFilePath();
+	const auto folder = QFileInfo(target).absolutePath();
+	if (!QFileInfo(folder).isWritable()) {
+		job->fail(u"O'rnatilgan papkaga yozib bo'lmaydi: "_q
+			+ folder
+			+ u". Yangi versiyani qo'lda yuklab oling."_q);
+		return;
+	}
+
+	const auto script = job->dir + u"/apply.sh"_q;
+	const auto log = job->dir + u"/apply.log"_q;
+	auto file = QFile(script);
+	if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+		job->fail(u"Yangilash skriptini yozib bo'lmadi."_q);
+		return;
+	}
+	// Waits for the app to exit, replaces the binary atomically (cp + mv, a
+	// running file can not be overwritten in place) and starts it again.
+	const auto text = uR"SH(#!/bin/sh
+PID="$1"
+SRC="$2"
+DST="$3"
+LOG="$4"
+note() { echo "$(date +%Y-%m-%dT%H:%M:%S) $1" >> "$LOG"; }
+note start
+i=0
+while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 600 ]; do
+  sleep 0.5
+  i=$((i + 1))
+done
+sleep 0.5
+ok=0
+n=0
+while [ "$ok" -eq 0 ] && [ "$n" -lt 60 ]; do
+  if cp -f "$SRC" "$DST.new" 2>>"$LOG" \
+    && chmod 755 "$DST.new" 2>>"$LOG" \
+    && mv -f "$DST.new" "$DST" 2>>"$LOG"; then
+    ok=1
+  else
+    note "copy failed"
+    sleep 1
+    n=$((n + 1))
+  fi
+done
+if [ "$ok" -eq 1 ]; then note done; else note "gave up"; fi
+setsid "$DST" >/dev/null 2>&1 &
+)SH"_q;
+	file.write(text.toUtf8());
+	file.close();
+
+	if (!LaunchApplyScript(script, source, target, log)) {
+		job->fail(u"Yangilovchini ishga tushirib bo'lmadi."_q);
+		return;
+	}
+	job->finished = true;
+	job->status(u"Yangilanmoqda... ilova qayta ochiladi."_q);
+	QTimer::singleShot(1500, [] {
+		Core::Quit();
+	});
+}
+
+#endif // Q_OS_WIN
+
 void Download(const std::shared_ptr<Job> &job, const Source &source);
 
 [[nodiscard]] bool FileHashMatches(const QString &path, const QString &sha) {
@@ -378,7 +483,8 @@ void WriteReady(const std::shared_ptr<Job> &job) {
 [[nodiscard]] bool PreparedReady(const QString &dir, int build) {
 	return (build > 0)
 		&& (ReadyBuild(dir) == build)
-		&& (QFileInfo(dir + u"/out/Telegram.exe"_q).size() >= kMinExeSize);
+		&& (QFileInfo(dir + u"/out"_q + QLatin1String(kBinaryInOut)).size()
+			>= kMinExeSize);
 }
 
 [[nodiscard]] QString UpdateDir() {
@@ -406,9 +512,11 @@ void Extract(const std::shared_ptr<Job> &job) {
 		Download(job, job->info.zip);
 		return true;
 	};
+#ifdef Q_OS_WIN
 	const auto escape = [](QString path) {
 		return QDir::toNativeSeparators(path).replace('\'', u"''"_q);
 	};
+#endif // Q_OS_WIN
 	const auto process = new QProcess();
 	job->process = process;
 #ifdef Q_OS_WIN
@@ -427,7 +535,7 @@ void Extract(const std::shared_ptr<Job> &job) {
 			}
 			const auto ok = (status == QProcess::NormalExit)
 				&& (code == 0)
-				&& QFileInfo::exists(out + u"/Telegram.exe"_q);
+				&& QFileInfo::exists(out + QLatin1String(kBinaryInOut));
 			if (!ok) {
 				if (!retryWithZip()) {
 					job->fail(u"Arxivni ochib bo'lmadi."_q);
@@ -448,6 +556,7 @@ void Extract(const std::shared_ptr<Job> &job) {
 				}
 			}
 		});
+#ifdef Q_OS_WIN
 	if (sevenZip) {
 		const auto root = qEnvironmentVariable("SystemRoot", u"C:/Windows"_q);
 		process->start(
@@ -465,6 +574,11 @@ void Extract(const std::shared_ptr<Job> &job) {
 				.arg(escape(archive), escape(out)),
 		});
 	}
+#else // Q_OS_WIN
+	process->start(
+		u"tar"_q,
+		{ u"-xJf"_q, archive, u"-C"_q, out });
+#endif // Q_OS_WIN
 }
 
 void Finish(const std::shared_ptr<Job> &job) {
@@ -662,8 +776,12 @@ void Download(const std::shared_ptr<Job> &job, const Source &source) {
 	job->dir = UpdateDir();
 	QDir(job->dir).removeRecursively();
 	QDir().mkpath(job->dir);
+#ifdef Q_OS_WIN
 	job->archive = job->dir
 		+ (source.sevenZip ? u"/update.7z"_q : u"/update.zip"_q);
+#else // Q_OS_WIN
+	job->archive = job->dir + u"/update.tar.xz"_q;
+#endif // Q_OS_WIN
 	job->file = std::make_unique<QFile>(job->archive);
 	if (!job->file->open(QIODevice::ReadWrite | QIODevice::Truncate)) {
 		job->fail(u"Vaqtinchalik faylni ochib bo'lmadi."_q);
@@ -734,8 +852,8 @@ void Start() {
 		raw->finished = true;
 		SetProgress(-1);
 		Data().failed.fire_copy(text
-			+ u"\nQo'lda yuklash: github.com/muslihiddinlive/"
-			"ParadoksGram-Windows/releases"_q);
+			+ u"\nQo'lda yuklash: "_q
+			+ QLatin1String(kReleasesPage));
 	};
 	job->dir = UpdateDir();
 	if (PreparedReady(job->dir, job->info.build)) {
