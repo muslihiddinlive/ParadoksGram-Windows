@@ -58,6 +58,7 @@ struct StartConferenceInfo;
 struct StartOutgoingCallArgs {
 	bool video = false;
 	bool isConfirmed = false;
+	bool paradoksAsked = false; // ParadoksGram: "call this person?" answered.
 };
 
 struct StartGroupCallArgs {
