@@ -33,6 +33,9 @@ enum class Flag : uchar {
 	HiddenInSearch,
 	WebDevTools,
 	StripMetadata,
+	Translit,
+	ConfirmCalls,
+	ProxyFeed,
 
 	kCount,
 };
