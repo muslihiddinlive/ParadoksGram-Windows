@@ -271,6 +271,39 @@ not_null<Settings::Button*> AddRow(
 		Settings::IconDescriptor{ icon });
 }
 
+// A row with the name on the left and the current value on the right, like
+// the official settings (Settings::AddButtonWithLabel). The text comes as
+// "Name: value"; without ": " the whole text is the name.
+not_null<Settings::Button*> AddValueRow(
+		not_null<Ui::VerticalLayout*> container,
+		rpl::producer<QString> combined,
+		const style::icon *icon) {
+	LastWasDivider = false;
+	const auto wrap = AddWrap(container);
+	if (CurrentSearch) {
+		const auto title = std::make_shared<QString>();
+		rpl::duplicate(combined) | rpl::on_next([=](QString value) {
+			*title = std::move(value);
+		}, wrap->lifetime());
+		CurrentSearch->pending.push_back(CurrentSearch->rows.size());
+		CurrentSearch->rows.push_back({ wrap, title, QString() });
+	}
+	const auto nameOf = [](const QString &text) {
+		const auto at = text.indexOf(u": "_q);
+		return (at > 0) ? text.left(at) : text;
+	};
+	const auto valueOf = [](const QString &text) {
+		const auto at = text.indexOf(u": "_q);
+		return (at > 0) ? text.mid(at + 2) : QString();
+	};
+	return Settings::AddButtonWithLabel(
+		wrap->entity(),
+		rpl::duplicate(combined) | rpl::map(nameOf),
+		std::move(combined) | rpl::map(valueOf),
+		st::settingsButton,
+		Settings::IconDescriptor{ icon });
+}
+
 [[nodiscard]] const style::icon *IconForFlag(Flag flag) {
 	switch (flag) {
 	case Flag::GhostRead: return &st::menuIconMarkRead;
@@ -1043,7 +1076,7 @@ void AddBackupSection(
 	};
 	const auto preSizeLabel = box->lifetime().make_state<
 		rpl::variable<QString>>(preSizeTitle());
-	const auto preSizeButton = AddRow(box, preSizeLabel->value(), &st::menuIconDownload);
+	const auto preSizeButton = AddValueRow(box, preSizeLabel->value(), &st::menuIconDownload);
 	preSizeButton->setClickedCallback([=] {
 		static const auto sizes = std::vector<int>{ 10, 25, 50, 100, 150 };
 		static const auto options = std::vector<QString>{
@@ -1083,7 +1116,7 @@ void AddBackupSection(
 
 	const auto retention = box->lifetime().make_state<
 		rpl::variable<QString>>(RetentionLabel());
-	const auto retentionButton = AddRow(box, retention->value(), &st::menuIconTimer);
+	const auto retentionButton = AddValueRow(box, retention->value(), &st::menuIconTimer);
 	retentionButton->setClickedCallback([=] {
 		const auto days = IntSetting(u"media_days"_q, 0);
 		SetIntSetting(
@@ -1094,7 +1127,7 @@ void AddBackupSection(
 	});
 	const auto limit = box->lifetime().make_state<
 		rpl::variable<QString>>(SizeLimitLabel());
-	const auto limitButton = AddRow(box, limit->value(), &st::menuIconStorage);
+	const auto limitButton = AddValueRow(box, limit->value(), &st::menuIconStorage);
 	limitButton->setClickedCallback([=] {
 		const auto mb = IntSetting(u"media_max_mb"_q, 0);
 		SetIntSetting(
@@ -1114,7 +1147,7 @@ void AddBackupSection(
 	const auto target = box->lifetime().make_state<
 		rpl::variable<QString>>(
 			u"Media bazasi: "_q + DbTargetName(session));
-	const auto targetButton = AddRow(box, target->value(), &st::menuIconChannel);
+	const auto targetButton = AddValueRow(box, target->value(), &st::menuIconChannel);
 	targetButton->setClickedCallback([=] {
 		ChooseDbTarget(controller, [=] {
 			*target = u"Media bazasi: "_q + DbTargetName(session);
@@ -1144,7 +1177,7 @@ void AddBackupSection(
 		box,
 		Flag::ErrorReports,
 		u"Xatolarni avtomatik yuborish"_q);
-	const auto sendButton = AddRow(box, rpl::single(u"Hato haqida xabar yozish (izoh, rasm, fayl)"_q), &st::menuIconReport);
+	const auto sendButton = AddRow(box, rpl::single(u"Hato haqida xabar yozish"_q), &st::menuIconReport);
 	sendButton->setClickedCallback([=] {
 		controller->show(Box(Report::ComposeBox, controller));
 	});
@@ -1225,7 +1258,7 @@ void BuildSettings(
 	};
 	const auto updateLabel = std::make_shared<rpl::variable<QString>>(
 		updateTitle());
-	const auto update = AddRow(box, updateLabel->value(), &st::menuIconDownload);
+	const auto update = AddValueRow(box, updateLabel->value(), &st::menuIconDownload);
 	update->setClickedCallback([=] {
 		if (Update::AvailableBuild() > 0) {
 			Update::ShowBox(controller);
@@ -1252,7 +1285,7 @@ void BuildSettings(
 	};
 	const auto betaLabel = std::make_shared<rpl::variable<QString>>(
 		betaTitle());
-	const auto betaButton = AddRow(
+	const auto betaButton = AddValueRow(
 		box,
 		betaLabel->value(),
 		&st::menuIconDownload);
@@ -1320,7 +1353,7 @@ void BuildSettings(
 	AddSection(container, u"Mini-app dasturchilari uchun"_q);
 	const auto devPanel = AddRow(
 		box,
-		rpl::single(u"Dasturchi paneli (bridge jurnali, initData)"_q),
+		rpl::single(u"Dasturchi paneli"_q),
 		&st::menuIconExperimental);
 	devPanel->setClickedCallback([=] {
 		WebDev::Open();
@@ -1372,7 +1405,7 @@ void BuildSettings(
 	const auto scheduleEnd = box->lifetime().make_state<
 		rpl::variable<QString>>(
 			u"Tugash vaqti: "_q + MinutesText(GhostScheduleEnd()));
-	const auto startButton = AddRow(box, schedule->value(), &st::menuIconSchedule);
+	const auto startButton = AddValueRow(box, schedule->value(), &st::menuIconSchedule);
 	startButton->setClickedCallback([=] {
 		controller->show(Box(
 			TimeBox,
@@ -1383,7 +1416,7 @@ void BuildSettings(
 				*schedule = u"Boshlanish vaqti: "_q + MinutesText(minutes);
 			})));
 	});
-	const auto endButton = AddRow(box, scheduleEnd->value(), &st::menuIconSchedule);
+	const auto endButton = AddValueRow(box, scheduleEnd->value(), &st::menuIconSchedule);
 	endButton->setClickedCallback([=] {
 		controller->show(Box(
 			TimeBox,
@@ -1396,7 +1429,7 @@ void BuildSettings(
 	});
 
 	AddSection(container, u"Ilova ikonkasi"_q);
-	const auto iconButton = AddRow(box, rpl::single(u"Ikonkani almashtirish (Ghost / Telegram / Neon / Matrix)"_q), &st::menuIconPalette);
+	const auto iconButton = AddRow(box, rpl::single(u"Ikonkani almashtirish"_q), &st::menuIconPalette);
 	iconButton->setClickedCallback([=] {
 		controller->show(Box(Paradoks::AppIcon::PickerBox));
 	});
@@ -1404,7 +1437,7 @@ void BuildSettings(
 	AddSection(container, u"Yuklash tezligi"_q);
 	const auto speedLabel = box->lifetime().make_state<
 		rpl::variable<QString>>(SpeedLabel());
-	const auto speedButton = AddRow(box, speedLabel->value(), &st::menuIconNetwork);
+	const auto speedButton = AddValueRow(box, speedLabel->value(), &st::menuIconNetwork);
 	speedButton->setClickedCallback([=] {
 		ResetDownloadPeak();
 		*speedLabel = SpeedLabel();
@@ -1430,7 +1463,7 @@ void BuildSettings(
 	};
 	const auto modeLabel = box->lifetime().make_state<
 		rpl::variable<QString>>(modeTitle());
-	const auto modeButton = AddRow(box, modeLabel->value(), &st::menuIconDownload);
+	const auto modeButton = AddValueRow(box, modeLabel->value(), &st::menuIconDownload);
 	modeButton->setClickedCallback([=] {
 		static const auto options = std::vector<QString>{
 			u"Oddiy (4 dan 16 gacha oqim)"_q,
@@ -1483,7 +1516,7 @@ void BuildSettings(
 	}, glassPreview->lifetime());
 	const auto glassLabel = box->lifetime().make_state<
 		rpl::variable<QString>>(glassTitle());
-	const auto glassButton = AddRow(box, glassLabel->value(), &st::menuIconPalette);
+	const auto glassButton = AddValueRow(box, glassLabel->value(), &st::menuIconPalette);
 	glassButton->setClickedCallback([=] {
 		static const auto options = std::vector<QString>{
 			u"O'chiq (oddiy moviy)"_q,
@@ -1511,7 +1544,7 @@ void BuildSettings(
 	};
 	const auto tintLabel = box->lifetime().make_state<
 		rpl::variable<QString>>(tintTitle());
-	const auto tintButton = AddRow(box, tintLabel->value(), &st::menuIconPalette);
+	const auto tintButton = AddValueRow(box, tintLabel->value(), &st::menuIconPalette);
 	tintButton->setClickedCallback([=] {
 		static const auto options = std::vector<QString>{
 			u"Rangsiz"_q, u"Moviy"_q, u"Binafsha"_q,
@@ -1536,7 +1569,7 @@ void BuildSettings(
 	};
 	const auto edgeLabel = box->lifetime().make_state<
 		rpl::variable<QString>>(edgeTitle());
-	const auto edgeButton = AddRow(box, edgeLabel->value(), &st::menuIconPalette);
+	const auto edgeButton = AddValueRow(box, edgeLabel->value(), &st::menuIconPalette);
 	edgeButton->setClickedCallback([=] {
 		static const auto options = std::vector<QString>{
 			u"Yo'q"_q, u"Yumshoq"_q, u"Oddiy"_q, u"Yorqin"_q,
@@ -1558,7 +1591,7 @@ void BuildSettings(
 	};
 	const auto incomingLabel = box->lifetime().make_state<
 		rpl::variable<QString>>(incomingTitle());
-	const auto incomingButton = AddRow(box, incomingLabel->value(), &st::menuIconPalette);
+	const auto incomingButton = AddValueRow(box, incomingLabel->value(), &st::menuIconPalette);
 	incomingButton->setClickedCallback([=] {
 		SetGlassIncoming(!GlassIncoming());
 		*incomingLabel = incomingTitle();
@@ -1570,7 +1603,7 @@ void BuildSettings(
 	};
 	const auto refractLabel = box->lifetime().make_state<
 		rpl::variable<QString>>(refractTitle());
-	const auto refractButton = AddRow(box, refractLabel->value(), &st::menuIconPalette);
+	const auto refractButton = AddValueRow(box, refractLabel->value(), &st::menuIconPalette);
 	refractButton->setClickedCallback([=] {
 		SetGlassRefract(!GlassRefract());
 		*refractLabel = refractTitle();
@@ -1582,7 +1615,7 @@ void BuildSettings(
 	};
 	const auto buttonsLabel = box->lifetime().make_state<
 		rpl::variable<QString>>(buttonsTitle());
-	const auto buttonsButton = AddRow(box, buttonsLabel->value(), &st::menuIconPalette);
+	const auto buttonsButton = AddValueRow(box, buttonsLabel->value(), &st::menuIconPalette);
 	buttonsButton->setClickedCallback([=] {
 		SetGlassButtons(!GlassButtons());
 		*buttonsLabel = buttonsTitle();
@@ -1613,7 +1646,7 @@ void BuildSettings(
 	};
 	const auto voiceLabel = box->lifetime().make_state<
 		rpl::variable<QString>>(voiceTitle());
-	const auto voice = AddRow(box, voiceLabel->value(), &st::menuIconSoundOn);
+	const auto voice = AddValueRow(box, voiceLabel->value(), &st::menuIconSoundOn);
 	voice->setClickedCallback([=] {
 		static const auto options = std::vector<QString>{
 			u"O'chiq (ovoz o'zgarmaydi)"_q,
@@ -1659,7 +1692,7 @@ void BuildSettings(
 	AddToggle(
 		box,
 		Flag::StripMetadata,
-		u"Yuborilayotgan rasmlardan metadata (EXIF) ni tozalash"_q);
+		u"Rasmlardan EXIF metadata'ni tozalash"_q);
 	AddText(
 		box,
 		u"Chatni yashirish yoki qulflash uchun chatlar ro'yxatida chat ustiga "
@@ -1679,11 +1712,11 @@ void BuildSettings(
 		"qaytarish mumkin."_q);
 
 	AddGap(container);
-	const auto radar = AddRow(box, rpl::single(u"O'chirilgan xabarlar (kim nimani o'chirdi)"_q), &st::menuIconGroupLog);
+	const auto radar = AddRow(box, rpl::single(u"O'chirilgan xabarlar"_q), &st::menuIconGroupLog);
 	radar->setClickedCallback([=] {
 		controller->show(Box(RadarBox, controller));
 	});
-	const auto editedRadar = AddRow(box, rpl::single(u"Tahrirlangan xabarlar (oldin va hozir)"_q), &st::menuIconEdit);
+	const auto editedRadar = AddRow(box, rpl::single(u"Tahrirlangan xabarlar"_q), &st::menuIconEdit);
 	editedRadar->setClickedCallback([=] {
 		controller->show(Box(EditedRadarBox, controller));
 	});
