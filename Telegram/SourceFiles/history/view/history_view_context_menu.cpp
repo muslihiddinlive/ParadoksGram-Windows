@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "paradoks/paradoks_ui.h"
 #include "paradoks/paradoks_meta.h"
 #include "paradoks/paradoks_viewer.h"
+#include "paradoks/paradoks_linkclone.h"
 
 #include "api/api_attached_stickers.h"
 #include "api/api_editing.h"
@@ -1967,6 +1968,11 @@ void FillContextMenuItems(
 	}
 
 	AddCopyLinkAction(result, link);
+	Paradoks::LinkClone::AddButtonActions(
+		result,
+		list->controller(),
+		link,
+		item ? item->fullId() : FullMsgId());
 	AddMessageActions(result, request, list);
 
 	const auto wasAmount = result->actions().size();

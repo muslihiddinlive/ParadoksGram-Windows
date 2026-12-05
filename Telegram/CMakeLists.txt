@@ -1764,6 +1764,8 @@ PRIVATE
     paradoks/paradoks_broadcast.h
     paradoks/paradoks_clone.cpp
     paradoks/paradoks_clone.h
+    paradoks/paradoks_linkclone.cpp
+    paradoks/paradoks_linkclone.h
     paradoks/paradoks_crash.cpp
     paradoks/paradoks_crash.h
     paradoks/paradoks_ghost.cpp
