@@ -10,6 +10,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "paradoks/paradoks_config.h"
 #include "core/application.h"
 #include "lang/lang_keys.h"
+#include "mainwindow.h"
+#include "window/window_controller.h"
 #include "settings.h"
 #include "tray.h"
 #include "ui/layers/generic_box.h"
@@ -279,6 +281,9 @@ QString ResourcePath(int variant, bool noMargin) {
 void Apply(int variant) {
 	SetAppIconVariant(std::clamp(variant, 0, kVariants - 1));
 	Core::App().refreshApplicationIcon();
+	Core::App().enumerateWindows([](not_null<Window::Controller*> window) {
+		static_cast<Window::MainWindow&>(*window->widget()).updateWindowIcon();
+	});
 	Core::App().tray().updateIconCounters();
 	UpdateShortcuts(Current());
 }
