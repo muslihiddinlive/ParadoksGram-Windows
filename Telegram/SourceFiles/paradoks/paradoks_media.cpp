@@ -622,16 +622,37 @@ void EnqueueEditNotice(
 		not_null<Main::Session*> session,
 		not_null<HistoryItem*> item,
 		const QString &before,
-		const QString &after) {
+		const QString &after,
+		bool mediaChanged) {
 	const auto target = DbTarget(session);
 	if (!target || item->history()->peer->id == target) {
 		return;
 	}
 	const auto chatTitle = item->history()->peer->name();
-	auto text = u"✏️ Tahrirlangan xabar (%1)\n\nEski matn:\n%2\n\nYangi matn:\n%3"_q
-		.arg(chatTitle)
-		.arg(before.isEmpty() ? u"(matnsiz)"_q : before)
-		.arg(after.isEmpty() ? u"(matnsiz)"_q : after);
+	// BUG FIX (#5): ilgari bu faqat matn o'zgarganda chaqirilardi, shuning
+	// uchun faqat media yoki faqat formatlash o'zgargan tahrirlashlar uchun
+	// matn ikkalasida bir xil bo'lib qolardi - shu holatlarga alohida,
+	// tushunarli xabar matni kerak.
+	auto text = QString();
+	if (before != after) {
+		text = u"✏️ Tahrirlangan xabar (%1)\n\nEski matn:\n%2\n\nYangi matn:\n%3"_q
+			.arg(chatTitle)
+			.arg(before.isEmpty() ? u"(matnsiz)"_q : before)
+			.arg(after.isEmpty() ? u"(matnsiz)"_q : after);
+		if (mediaChanged) {
+			text += u"\n\n📎 Media ham almashtirildi."_q;
+		}
+	} else if (mediaChanged) {
+		text = u"📎 Media almashtirildi (%1)\n\nMatn:\n%2"_q
+			.arg(chatTitle)
+			.arg(after.isEmpty() ? u"(matnsiz)"_q : after);
+	} else {
+		// Matn ham, media ham o'zgarmagan - demak faqat formatlash
+		// (bold/link va h.k.) o'zgargan.
+		text = u"✏️ Formatlash o'zgartirildi (%1)\n\nMatn:\n%2"_q
+			.arg(chatTitle)
+			.arg(after.isEmpty() ? u"(matnsiz)"_q : after);
+	}
 	QueueEditNoticeInternal(session, target, std::move(text));
 }
 

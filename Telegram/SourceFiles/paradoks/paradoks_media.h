@@ -64,7 +64,8 @@ void EnqueueEditNotice(
 	not_null<Main::Session*> session,
 	not_null<HistoryItem*> item,
 	const QString &before,
-	const QString &after);
+	const QString &after,
+	bool mediaChanged = false);
 [[nodiscard]] int64 SavedMediaBytes();
 void CleanupMedia();
 
