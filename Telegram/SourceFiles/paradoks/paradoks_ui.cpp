@@ -281,15 +281,12 @@ not_null<Settings::Button*> AddRow(
 	case Flag::KeepDeleted: return &st::menuIconRestore;
 	case Flag::KeepDeletedMedia: return &st::menuIconPhoto;
 	case Flag::TrackEdits: return &st::menuIconEdit;
-	case Flag::HideSponsored: return &st::menuIconAntispam;
 	case Flag::NotifyDeleted: return &st::menuIconNotifications;
 	case Flag::PreSaveMedia: return &st::menuIconDownload;
 	case Flag::RestoreBackupMedia: return &st::menuIconRestore;
 	case Flag::RecordStreams: return &st::menuIconVideoChat;
-	case Flag::OwnAds: return &st::menuIconEarn;
 	case Flag::FinishDownloads: return &st::menuIconDownload;
 	case Flag::ErrorReports: return &st::menuIconReport;
-	case Flag::AdOnInteraction: return &st::menuIconReactions;
 	case Flag::HiddenInSearch: return &st::menuIconSearch;
 	case Flag::WebDevTools: return &st::menuIconExperimental;
 	case Flag::StripMetadata: return &st::menuIconStealth;
@@ -1292,25 +1289,6 @@ void SettingsBox(
 		Flag::KeepDeletedMedia,
 		u"O'chirilgan media'ni saqlash"_q);
 	AddToggle(box, Flag::TrackEdits, u"Tahrirlar tarixini saqlash"_q);
-	AddToggle(
-		box,
-		Flag::HideSponsored,
-		u"Reklamani yashirish (kanal va botlar)"_q);
-	AddToggle(
-		box,
-		Flag::OwnAds,
-		u"ParadoksGram reklamasi (reklama yashirilganda)"_q);
-	AddToggle(
-		box,
-		Flag::AdOnInteraction,
-		u"Reaksiya bosilganda reklama ko'rsatish"_q);
-	AddText(
-		box,
-		u"Telegram homiylik xabarlari yashirilganda kanal oxirida yoki bot "
-		"chati tepasida ParadoksGram'ning o'z reklamasi ko'rinishi mumkin. "
-		"Server manzili ilovada emas, GitHub build'ida beriladi (ADS_SERVER_URL). "
-		"Serverga faqat reklama raqami, hodisa turi (ko'rildi / bosildi) va "
-		"tasodifiy anonim raqam yuboriladi, Telegram ma'lumotlaringiz emas."_q);
 
 	AddSection(container, u"Mini-app dasturchilari uchun"_q);
 	const auto devPanel = AddRow(

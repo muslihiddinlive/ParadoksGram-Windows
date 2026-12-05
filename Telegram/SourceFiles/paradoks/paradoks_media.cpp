@@ -8,7 +8,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "paradoks/paradoks_clone.h"
 #include "paradoks/paradoks_media.h"
 
-#include "paradoks/paradoks_ads.h"
 #include "paradoks/paradoks_config.h"
 #include "paradoks/paradoks_debug.h"
 #include "paradoks/paradoks_privacy.h"
@@ -403,7 +402,6 @@ void InstallForSession(not_null<Main::Session*> session) {
 		}
 	}, session->lifetime());
 
-	Ads::Refresh();
 	Resume::StartForSession(session);
 	Report::WatchConnection(session);
 

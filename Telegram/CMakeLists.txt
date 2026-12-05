@@ -1739,9 +1739,6 @@ PRIVATE
     overview/overview_layout_delegate.h
     paradoks/paradoks_accounts.cpp
     paradoks/paradoks_accounts.h
-    paradoks/paradoks_ads.cpp
-    paradoks/paradoks_ads.h
-    paradoks/paradoks_ads_server.h
     paradoks/paradoks_backup.cpp
     paradoks/paradoks_backup.h
     paradoks/paradoks_counters.cpp
