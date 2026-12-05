@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "calls/calls_instance.h"
 
+#include "paradoks/paradoks_config.h"
+
 #include "calls/calls_call.h"
 #include "calls/group/calls_group_common.h"
 #include "calls/group/calls_choose_join_as.h"
@@ -214,6 +216,25 @@ void Instance::startOutgoingCall(
 			tr::now,
 			lt_user,
 			user->name())));
+		return;
+	}
+	if (!args.paradoksAsked
+		&& Paradoks::Enabled(Paradoks::Flag::ConfirmCalls)) {
+		// ParadoksGram: ask before an outgoing call, so a mistaken click
+		// does not ring someone.
+		auto asked = args;
+		asked.paradoksAsked = true;
+		const auto question = args.video
+			? u"%1 ga video qo'ng'iroq qilasizmi?"_q.arg(user->name())
+			: u"%1 ga qo'ng'iroq qilasizmi?"_q.arg(user->name());
+		Ui::show(Ui::MakeConfirmBox({
+			.text = question,
+			.confirmed = crl::guard(this, [=](Fn<void()> &&close) {
+				close();
+				startOutgoingCall(user, asked);
+			}),
+			.confirmText = u"Qo'ng'iroq"_q,
+		}));
 		return;
 	}
 	requestPermissionsOrFail(crl::guard(this, [=] {
