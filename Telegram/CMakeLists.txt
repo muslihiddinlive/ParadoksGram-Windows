@@ -1769,6 +1769,8 @@ PRIVATE
     paradoks/paradoks_ghost.cpp
     paradoks/paradoks_report.cpp
     paradoks/paradoks_report.h
+    paradoks/paradoks_section.cpp
+    paradoks/paradoks_section.h
     paradoks/paradoks_resume.cpp
     paradoks/paradoks_resume.h
     paradoks/paradoks_ghost.h

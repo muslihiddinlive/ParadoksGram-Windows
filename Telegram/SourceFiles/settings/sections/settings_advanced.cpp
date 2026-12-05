@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "settings/sections/settings_advanced.h"
+#include "paradoks/paradoks_section.h"
 #include "paradoks/paradoks_ui.h"
 
 #include "settings/settings_common_session.h"
@@ -1306,7 +1307,7 @@ void BuildExportSection(SectionBuilder &builder) {
 		.id = u"advanced/paradoks"_q,
 		.title = rpl::single(u"ParadoksGram"_q),
 		.icon = { &st::menuIconExperimental },
-		.onClick = [=] { controller->show(Box(Paradoks::SettingsBox, controller)); },
+		.onClick = [=] { controller->showSettings(ParadoksPage::Id()); },
 		.keywords = { u"paradoksgram"_q, u"ghost"_q, u"deleted"_q },
 	});
 }

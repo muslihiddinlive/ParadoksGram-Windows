@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "settings/sections/settings_main.h"
 
+#include "paradoks/paradoks_section.h"
 #include "paradoks/paradoks_ui.h"
 
 #include "settings/settings_common_session.h"
@@ -480,7 +481,7 @@ void BuildSectionButtons(SectionBuilder &builder) {
 		.title = rpl::single(u"ParadoksGram"_q),
 		.icon = { &st::menuIconEmojiObjects },
 		.onClick = [=] {
-			controller->show(Box(Paradoks::SettingsBox, controller));
+			controller->showSettings(ParadoksPage::Id());
 		},
 		.keywords = { u"paradoksgram"_q, u"ghost"_q, u"deleted"_q, u"id"_q },
 	});

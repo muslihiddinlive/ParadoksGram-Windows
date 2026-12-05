@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "paradoks/paradoks_broadcast.h"
 #include "paradoks/paradoks_counters.h"
 #include "paradoks/paradoks_invite.h"
+#include "paradoks/paradoks_section.h"
 #include "paradoks/paradoks_ui.h"
 #include "paradoks/paradoks_update.h"
 #include "settings/sections/settings_chat.h"
@@ -871,7 +872,7 @@ void MainMenu::setupMenu() {
 		rpl::single(u"ParadoksGram sozlamalari"_q),
 		{ &st::menuIconSettings }
 	)->setClickedCallback([=] {
-		controller->show(Box(Paradoks::SettingsBox, controller));
+		controller->showSettings(::Settings::ParadoksPage::Id());
 	});
 
 	const auto ghost = addAction(

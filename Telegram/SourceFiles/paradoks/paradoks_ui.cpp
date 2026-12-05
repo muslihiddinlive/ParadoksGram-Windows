@@ -43,6 +43,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history.h"
 #include "history/history_item.h"
 #include "history/history_item_components.h"
+#include "boxes/abstract_box.h"
 #include "lang/lang_cloud_manager.h"
 #include "lang/lang_keys.h"
 #include "ui/boxes/single_choice_box.h"
@@ -250,11 +251,11 @@ void PaintGlassPreview(QPainter &p, QSize size) {
 }
 
 not_null<Settings::Button*> AddRow(
-		not_null<Ui::GenericBox*> box,
+		not_null<Ui::VerticalLayout*> container,
 		rpl::producer<QString> text,
 		const style::icon *icon) {
 	LastWasDivider = false;
-	const auto wrap = AddWrap(box->verticalLayout());
+	const auto wrap = AddWrap(container);
 	if (CurrentSearch) {
 		const auto title = std::make_shared<QString>();
 		rpl::duplicate(text) | rpl::on_next([=](QString value) {
@@ -367,10 +368,13 @@ void AddHero(not_null<Ui::VerticalLayout*> container) {
 }
 
 void AddToggle(
-		not_null<Ui::GenericBox*> box,
+		not_null<Ui::VerticalLayout*> container,
 		Flag flag,
 		const QString &title) {
-	const auto button = AddRow(box, rpl::single(title), IconForFlag(flag));
+	const auto button = AddRow(
+		container,
+		rpl::single(title),
+		IconForFlag(flag));
 	button->toggleOn(
 		rpl::single(Enabled(flag))
 	)->toggledValue() | rpl::on_next([=](bool value) {
@@ -379,7 +383,7 @@ void AddToggle(
 }
 
 void AddShortcutRow(
-		not_null<Ui::GenericBox*> box,
+		not_null<Ui::VerticalLayout*> container,
 		Hotkey::Slot slot,
 		const QString &name) {
 	const auto shortcutTitle = [=] {
@@ -389,16 +393,21 @@ void AddShortcutRow(
 	};
 	const auto shortcutLabel = std::make_shared<rpl::variable<QString>>(
 		shortcutTitle());
-	const auto shortcut = AddRow(box, shortcutLabel->value(), &st::menuIconShortcut);
+	const auto shortcut = AddRow(
+		container,
+		shortcutLabel->value(),
+		&st::menuIconShortcut);
 	shortcut->setClickedCallback([=] {
-		box->getDelegate()->show(Box(
+		Ui::show(Box(
 			Hotkey::CaptureBox,
 			slot,
 			Fn<void()>([=] { *shortcutLabel = shortcutTitle(); })));
 	});
 }
 
-void AddText(not_null<Ui::GenericBox*> box, const QString &text) {
+void AddText(
+		not_null<Ui::VerticalLayout*> container,
+		const QString &text) {
 	LastWasDivider = true;
 	if (CurrentSearch) {
 		for (const auto index : CurrentSearch->pending) {
@@ -406,7 +415,7 @@ void AddText(not_null<Ui::GenericBox*> box, const QString &text) {
 		}
 		CurrentSearch->pending.clear();
 	}
-	Ui::AddDividerText(AddChrome(box->verticalLayout()), rpl::single(text));
+	Ui::AddDividerText(AddChrome(container), rpl::single(text));
 }
 
 [[nodiscard]] QStringList SplitWords(const QString &text) {
@@ -1016,9 +1025,9 @@ void TimeBox(
 }
 
 void AddBackupSection(
-		not_null<Ui::GenericBox*> box,
+		not_null<Ui::VerticalLayout*> container,
 		not_null<Window::SessionController*> controller) {
-	const auto container = box->verticalLayout();
+	const auto box = container;
 	AddSection(container, u"Saqlash va baza"_q);
 	AddToggle(
 		box,
@@ -1188,20 +1197,16 @@ void AddBackupSection(
 
 } // namespace
 
-void SettingsBox(
-		not_null<Ui::GenericBox*> box,
+void BuildSettings(
+		not_null<Ui::VerticalLayout*> container,
 		not_null<Window::SessionController*> controller) {
-	box->setTitle(rpl::single(u"ParadoksGram"_q));
-	box->setWidth(st::boxWideWidth);
-	box->addButton(tr::lng_close(), [=] { box->closeBox(); });
-
-	const auto container = box->verticalLayout();
+	const auto box = container;
 	LastWasDivider = true;
 	const auto registry = std::make_shared<SearchRegistry>();
 	CurrentSearch = registry.get();
-	const auto searchField = box->addRow(
+	const auto searchField = container->add(
 		object_ptr<Ui::InputField>(
-			box,
+			container,
 			st::defaultInputField,
 			rpl::single(u"Funksiyani qidirish (nomi yoki tavsifi)..."_q)),
 		st::boxRowPadding);
@@ -1465,8 +1470,8 @@ void SettingsBox(
 				: u"o'chiq"_q)
 			+ ')';
 	};
-	const auto glassPreview = box->verticalLayout()->add(
-		object_ptr<Ui::RpWidget>(box),
+	const auto glassPreview = container->add(
+		object_ptr<Ui::RpWidget>(container),
 		style::margins(st::boxRowPadding.left(), 6, st::boxRowPadding.right(), 8));
 	glassPreview->resize(glassPreview->width(), kGlassPreviewHeight);
 	glassPreview->paintRequest(
@@ -1676,11 +1681,11 @@ void SettingsBox(
 	AddGap(container);
 	const auto radar = AddRow(box, rpl::single(u"O'chirilgan xabarlar (kim nimani o'chirdi)"_q), &st::menuIconGroupLog);
 	radar->setClickedCallback([=] {
-		box->getDelegate()->show(Box(RadarBox, controller));
+		controller->show(Box(RadarBox, controller));
 	});
 	const auto editedRadar = AddRow(box, rpl::single(u"Tahrirlangan xabarlar (oldin va hozir)"_q), &st::menuIconEdit);
 	editedRadar->setClickedCallback([=] {
-		box->getDelegate()->show(Box(EditedRadarBox, controller));
+		controller->show(Box(EditedRadarBox, controller));
 	});
 	AddText(
 		box,
@@ -1707,6 +1712,16 @@ void SettingsBox(
 		}
 		noMatch->toggle(searching && !any, anim::type::instant);
 	}, searchField->lifetime());
+}
+
+// The old modal dialog, kept for anything that still opens it.
+void SettingsBox(
+		not_null<Ui::GenericBox*> box,
+		not_null<Window::SessionController*> controller) {
+	box->setTitle(rpl::single(u"ParadoksGram"_q));
+	box->setWidth(st::boxWideWidth);
+	box->addButton(tr::lng_close(), [=] { box->closeBox(); });
+	BuildSettings(box->verticalLayout(), controller);
 }
 
 void AddIdActions(

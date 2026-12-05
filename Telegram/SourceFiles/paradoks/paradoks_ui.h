@@ -17,6 +17,7 @@ namespace Ui {
 class GenericBox;
 class PopupMenu;
 class Show;
+class VerticalLayout;
 } // namespace Ui
 
 class DocumentData;
@@ -31,6 +32,11 @@ void SaveStickerChoice(
 
 void SettingsBox(
 	not_null<Ui::GenericBox*> box,
+	not_null<Window::SessionController*> controller);
+
+// Fills the ParadoksGram settings page (see Settings::ParadoksPage).
+void BuildSettings(
+	not_null<Ui::VerticalLayout*> container,
 	not_null<Window::SessionController*> controller);
 
 // Copies the ID of a sticker / GIF / custom emoji of the message.
