@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "paradoks/paradoks_meta.h"
 
+#include "paradoks/paradoks_translit.h"
+
 #include "data/data_document.h"
 #include "data/data_media_types.h"
 #include "data/data_session.h"
@@ -381,6 +383,9 @@ void AddMetaAction(
 		not_null<Ui::PopupMenu*> menu,
 		std::shared_ptr<Ui::Show> show,
 		not_null<HistoryItem*> item) {
+	// "Lotin <-> Kirill" is added from here, next to the other Paradoks
+	// message actions, so that the upstream context menu file stays untouched.
+	Translit::AddMessageAction(menu, show, item);
 	const auto media = item->media();
 	const auto document = media ? media->document() : nullptr;
 	if (!document || !IsImageName(document->filename())) {
