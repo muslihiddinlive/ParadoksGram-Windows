@@ -9,7 +9,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "core/application.h"
 #include "paradoks/paradoks_config.h"
+#include "paradoks/paradoks_debug.h"
 #include "paradoks/paradoks_icon.h"
+#include "paradoks/paradoks_report.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -27,6 +29,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QPointer>
 #include <QtCore/QProcess>
 #include <QtCore/QRegularExpression>
+#include <QtCore/QSet>
 #include <QtCore/QTimer>
 #include <QtCore/QtGlobal>
 #include <QtGui/QImage>
@@ -69,6 +72,8 @@ constexpr auto kReleasesUrl = "https://api.github.com/repos/"
 	"muslihiddinlive/ParadoksGram-Linux/releases?per_page=30";
 constexpr auto kDownloadPrefix = "https://github.com/"
 	"muslihiddinlive/ParadoksGram-Linux/releases/download/";
+constexpr auto kFeedUrl = "https://github.com/"
+	"muslihiddinlive/ParadoksGram-Linux/releases.atom";
 constexpr auto kAssetName = "ParadoksGram-Linux-x64.tar.xz";
 constexpr auto kSevenAssetName = ""; // unused on Linux, never matches
 constexpr auto kManualUrl = "github.com/muslihiddinlive/"
@@ -202,6 +207,46 @@ struct State {
 	};
 }
 
+[[nodiscard]] QString ReplyProblem(QNetworkReply *reply) {
+	const auto code = reply->attribute(
+		QNetworkRequest::HttpStatusCodeAttribute).toInt();
+	return u"HTTP %1 (%2)"_q.arg(code).arg(reply->errorString());
+}
+
+// A problem with the update check or install goes to the log always, and to
+// the developer only when the person allowed reports (Flag::ErrorReports).
+// It carries no account data (null session) and is sent once per distinct
+// problem per run, so the hourly retry does not repeat it.
+void ReportUpdateProblem(const QString &kind, const QString &details) {
+	Debug::Log(u"update: "_q + kind + u": "_q + details);
+	if (!Enabled(Flag::ErrorReports)) {
+		return;
+	}
+	static auto sent = QSet<QString>();
+	const auto key = kind + u"|"_q + details;
+	if (sent.contains(key)) {
+		return;
+	}
+	sent.insert(key);
+	Report::Send(nullptr, kind, details);
+}
+
+void ApplyAvailable(const Info &best) {
+	auto &state = Data();
+	const auto have = std::max(CurrentBuild(), state.installed);
+	state.available = (best.build > have) ? best : Info();
+	if (state.available.build > 0
+		&& state.progress.current() == kProgressRestart) {
+		state.progress = -1;
+	}
+	state.availableBuild = (state.available.build > 0)
+		? state.available.build
+		: state.installed;
+	if (state.available.build <= 0 && state.installed > 0) {
+		state.progress = kProgressRestart;
+	}
+}
+
 bool Parse(const QByteArray &data) {
 	const auto document = QJsonDocument::fromJson(data);
 	if (!document.isArray()) {
@@ -242,19 +287,7 @@ bool Parse(const QByteArray &data) {
 			best = found;
 		}
 	}
-	auto &state = Data();
-	const auto have = std::max(CurrentBuild(), state.installed);
-	state.available = (best.build > have) ? best : Info();
-	if (state.available.build > 0
-		&& state.progress.current() == kProgressRestart) {
-		state.progress = -1;
-	}
-	state.availableBuild = (state.available.build > 0)
-		? state.available.build
-		: state.installed;
-	if (state.available.build <= 0 && state.installed > 0) {
-		state.progress = kProgressRestart;
-	}
+	ApplyAvailable(best);
 	return true;
 }
 
@@ -981,6 +1014,9 @@ void StartJob(bool silent) {
 	job->fail = [=](const QString &text) {
 		raw->finished = true;
 		SetProgress(-1);
+		ReportUpdateProblem(
+			u"yangilanish o'rnatish"_q,
+			u"Build %1: %2"_q.arg(raw->info.build).arg(text));
 		if (raw->silent) {
 			// The button stays, so the user can still update by hand.
 			auto &state = Data();
@@ -1016,6 +1052,104 @@ void MaybeInstallSilently() {
 	}
 	StartJob(true);
 }
+
+#ifndef Q_OS_WIN
+struct FeedRelease {
+	QString tag;
+	int build = 0;
+};
+
+[[nodiscard]] FeedRelease NewestFeedRelease(const QString &feed) {
+	static const auto regex = QRegularExpression(
+		u"/releases/tag/((build|beta)-(\\d+))\\b"_q);
+	auto result = FeedRelease();
+	auto matches = regex.globalMatch(feed);
+	while (matches.hasNext()) {
+		const auto match = matches.next();
+		if (match.captured(2) == u"beta"_q && !BetaChannel()) {
+			continue;
+		}
+		const auto build = match.captured(3).toInt();
+		if (build > result.build) {
+			result = { .tag = match.captured(1), .build = build };
+		}
+	}
+	return result;
+}
+
+// Fallback for when api.github.com refuses us. Its anonymous limit is 60
+// requests per hour per IP, which an address shared by many people on one
+// provider burns through quickly. The releases.atom page and the .sha256
+// asset are plain github.com files and are not counted against that limit.
+void CheckViaFeed(const QString &apiProblem, Fn<void(Result)> done) {
+	auto request = MakeRequest(QUrl(QString::fromLatin1(kFeedUrl)));
+	request.setRawHeader("Accept", "*/*");
+	const auto feed = Network()->get(request);
+	QObject::connect(feed, &QNetworkReply::finished, [=] {
+		feed->deleteLater();
+		const auto fail = [=](const QString &feedProblem) {
+			ReportUpdateProblem(
+				u"yangilanish tekshiruvi"_q,
+				apiProblem + u"\n"_q + feedProblem);
+			if (done) {
+				done(Result::Failed);
+			}
+		};
+		if (feed->error() != QNetworkReply::NoError) {
+			fail(u"Feed: "_q + ReplyProblem(feed));
+			return;
+		}
+		const auto release = NewestFeedRelease(
+			QString::fromUtf8(feed->readAll()));
+		if (release.build <= 0) {
+			fail(u"Feed: reliz topilmadi"_q);
+			return;
+		}
+		if (release.build <= std::max(CurrentBuild(), Data().installed)) {
+			ApplyAvailable(Info());
+			if (done) {
+				done(Result::Latest);
+			}
+			return;
+		}
+		const auto asset = QString::fromLatin1(kDownloadPrefix)
+			+ release.tag
+			+ u"/"_q
+			+ QString::fromLatin1(kAssetName);
+		const auto sums = Network()->get(
+			MakeRequest(QUrl(asset + u".sha256"_q), true));
+		QObject::connect(sums, &QNetworkReply::finished, [=] {
+			sums->deleteLater();
+			if (sums->error() != QNetworkReply::NoError) {
+				fail(u"Feed: .sha256 olinmadi: "_q + ReplyProblem(sums));
+				return;
+			}
+			const auto words = QString::fromUtf8(sums->readAll())
+				.trimmed()
+				.split(QRegularExpression(u"\\s+"_q));
+			const auto hash = words.isEmpty()
+				? QString()
+				: words.front().toLower();
+			static const auto hex = QRegularExpression(
+				u"^[0-9a-f]{64}$"_q);
+			if (!hex.match(hash).hasMatch()) {
+				fail(u"Feed: .sha256 formati noto'g'ri"_q);
+				return;
+			}
+			// The size is unknown here (the API is what reports it), so
+			// the download runs as a single stream without a percentage.
+			auto info = Info();
+			info.build = release.build;
+			info.zip = { .url = asset, .sha256 = hash, .size = 0 };
+			ApplyAvailable(info);
+			if (done) {
+				done(Result::Newer);
+			}
+			MaybeInstallSilently();
+		});
+	});
+}
+#endif // !Q_OS_WIN
 
 } // namespace
 
@@ -1058,8 +1192,19 @@ void Check(Fn<void(Result)> done) {
 		QString::fromLatin1(kReleasesUrl))));
 	QObject::connect(reply, &QNetworkReply::finished, [=] {
 		reply->deleteLater();
-		const auto ok = (reply->error() == QNetworkReply::NoError)
-			&& Parse(reply->readAll());
+		const auto fetched = (reply->error() == QNetworkReply::NoError);
+		const auto ok = fetched && Parse(reply->readAll());
+		if (!ok) {
+			const auto problem = fetched
+				? u"API: javob o'qilmadi"_q
+				: u"API: "_q + ReplyProblem(reply);
+#ifndef Q_OS_WIN
+			CheckViaFeed(problem, done);
+			return;
+#else // !Q_OS_WIN
+			ReportUpdateProblem(u"yangilanish tekshiruvi"_q, problem);
+#endif // !Q_OS_WIN
+		}
 		if (done) {
 			done(!ok
 				? Result::Failed

@@ -1237,7 +1237,7 @@ void SettingsBox(
 				controller->showToast(u"Eng yangi versiyadasiz"_q);
 			} else {
 				controller->showToast(
-					u"Tekshirib bo'lmadi. Internetni tekshiring"_q);
+					u"Tekshirib bo'lmadi. Birozdan keyin qayta urinib ko'ring"_q);
 			}
 		});
 	});
