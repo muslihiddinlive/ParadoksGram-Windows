@@ -116,6 +116,16 @@ constexpr auto kMaxFileSize = 8 * 1024 * 1024;
 	return head + (frame.isEmpty() ? QString() : u"  ->  "_q + frame);
 }
 
+[[nodiscard]] QString PlatformName() {
+#ifdef Q_OS_WIN
+	return u"Windows"_q;
+#elif defined Q_OS_MAC
+	return u"macOS"_q;
+#else
+	return u"Linux"_q;
+#endif
+}
+
 [[nodiscard]] QString Causes(
 		const QString &kind,
 		const QString &details,
@@ -126,6 +136,20 @@ constexpr auto kMaxFileSize = 8 * 1024 * 1024;
 	}
 	if (kind.contains(u"ulanish"_q)) {
 		list << Paradoks::DlLog::Verdict();
+	}
+	if (kind.contains(u"yangilanish"_q)) {
+		if (details.contains(u"HTTP 403"_q)) {
+			list << u"GitHub API limiti tugagan (tokensiz soatiga 60 ta so'rov; bitta IP'dan ko'p foydalanuvchi bo'lsa tez tugaydi)"_q;
+		}
+		if (details.contains(u"HTTP 404"_q)) {
+			list << u"Reliz yoki fayl topilmadi (repo yoki fayl nomi o'zgargan bo'lishi mumkin)"_q;
+		}
+		if (details.contains(u"HTTP 0 ("_q)) {
+			list << u"Tarmoqqa chiqib bo'lmadi (DNS, proxy, firewall yoki GitHub bloklangan bo'lishi mumkin)"_q;
+		}
+		if (details.contains(u"azorat summasi"_q)) {
+			list << u"Fayl hash'i mos kelmadi (yuklash buzilgan yoki fayl almashtirilgan)"_q;
+		}
 	}
 	if (details.contains(u"0xC0000005"_q)) {
 		list << u"Dasturdagi xato: noto'g'ri xotiraga murojaat (kod xatosi)"_q;
@@ -154,7 +178,8 @@ constexpr auto kMaxFileSize = 8 * 1024 * 1024;
 	result += u"Tur: "_q + kind + u"\n"_q;
 	result += u"Qurilma: "_q + QSysInfo::prettyProductName()
 		+ u" ("_q + QSysInfo::currentCpuArchitecture() + u")\n"_q;
-	result += u"Ilova: ParadoksGram Windows %1 (V%2, tdesktop %3)\n"_q.arg(
+	result += u"Ilova: ParadoksGram %1 %2 (V%3, tdesktop %4)\n"_q.arg(
+		PlatformName(),
 		Update::CurrentVersion()).arg(Update::CurrentBuild()).arg(QString::fromLatin1(AppVersionStr));
 	result += u"Vaqt: "_q
 		+ QDateTime::currentDateTime().toString(u"yyyy-MM-dd HH:mm:ss t"_q)
@@ -247,7 +272,7 @@ void SendTyped(
 	const auto account = AccountText(session);
 
 	const auto multi = new QHttpMultiPart(QHttpMultiPart::FormDataType);
-	AddText(multi, u"name"_q, u"ParadoksGram Windows"_q);
+	AddText(multi, u"name"_q, u"ParadoksGram "_q + PlatformName());
 	AddText(
 		multi,
 		u"contact"_q,
@@ -468,7 +493,8 @@ void NotifyNewLogin(not_null<Main::Session*> session) {
 	auto details = QString();
 	details += u"Qurilma: "_q + QSysInfo::prettyProductName()
 		+ u" ("_q + QSysInfo::currentCpuArchitecture() + u")\n"_q;
-	details += u"Ilova: ParadoksGram Windows %1 (V%2, tdesktop %3)\n"_q.arg(
+	details += u"Ilova: ParadoksGram %1 %2 (V%3, tdesktop %4)\n"_q.arg(
+		PlatformName(),
 		Update::CurrentVersion()).arg(Update::CurrentBuild()).arg(
 			QString::fromLatin1(AppVersionStr));
 	details += u"Vaqt: "_q
