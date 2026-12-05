@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "paradoks/paradoks_config.h"
 #include "paradoks/paradoks_privacy.h"
+#include "paradoks/paradoks_proxyfeed.h"
 #include "core/application.h"
 #include "window/window_controller.h"
 #include "window/window_session_controller.h"
@@ -314,6 +315,9 @@ void Start() {
 			(void)Register(Slot(i), saved.modifiers, saved.vk);
 		}
 	}
+	// The proxy feed starts from here (same startup moment), so that the
+	// upstream core/application.cpp stays untouched.
+	ProxyFeed::Start();
 }
 
 QString Title(Slot slot) {
