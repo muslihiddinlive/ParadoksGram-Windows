@@ -319,7 +319,10 @@ int64 mtpFileLoader::takeNextRequestOffset() {
 	Expects(readyToRequest());
 
 	const auto result = _nextRequestOffset;
-	_nextRequestOffset += _partSize;
+	// The request size is partSize() (smaller than _partSize right after
+	// a resume), so the offset must advance by exactly that much, or the
+	// bytes between the end of this part and the next offset are skipped.
+	_nextRequestOffset += partSize();
 	return result;
 }
 
