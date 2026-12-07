@@ -17,8 +17,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "paradoks/paradoks_clone.h"
 #include "paradoks/paradoks_report.h"
 #include "paradoks/paradoks_update.h"
+#include "paradoks/paradoks_proxyfeed.h"
+#include "paradoks/paradoks_mcstatus.h"
 #include "paradoks/paradoks_voice.h"
 #include "paradoks/paradoks_webdev.h"
+#include "core/application.h"
 #include "mainwindow.h"
 #include "window/window_session_controller.h"
 #include "base/unixtime.h"
@@ -189,7 +192,7 @@ void PaintGlassPreview(QPainter &p, QSize size) {
 	const Message messages[] = {
 		{ false, u"Aziz"_q, u"Muslihiddin, ParadoksGram'da yangi liquid glass chiqibdi, ko'rdingmi?"_q },
 		{ true, QString(), u"Ha! Xabarlarning orqa foni haqiqiy shishaga o'xshab qoldi"_q },
-		{ true, QString(), u"Shaffofligi, chekkadagi yorug'lik va sinish effekti juda zo'r chiqdi"_q },
+		{ true, QString(), u"Shaffofligi, chekkadagi yorug'ligi va sinish effekti juda zo'r chiqdi"_q },
 		{ false, u"Aziz"_q, u"Rostdan ham! Fon rang-barang bo'lsa yanayam chiroyli ko'rinadi"_q },
 		{ true, QString(), u"Sozlamalarni o'zgartirib ko'ring, natija shu yerning o'zida ko'rinadi"_q },
 		{ false, u"Aziz"_q, u"Bu xabarni o'chirib yuborgandim, lekin ParadoksGram saqlab qoldi"_q, true },
@@ -292,6 +295,9 @@ not_null<Settings::Button*> AddRow(
 	case Flag::HiddenInSearch: return &st::menuIconSearch;
 	case Flag::WebDevTools: return &st::menuIconExperimental;
 	case Flag::StripMetadata: return &st::menuIconStealth;
+	case Flag::Translit: return &st::menuIconTranslate;
+	case Flag::ConfirmCalls: return &st::menuIconPhone;
+	case Flag::ProxyFeed: return &st::menuIconNetwork;
 	default: return &st::menuIconSettings;
 	}
 }
@@ -311,6 +317,16 @@ void AddSection(
 }
 
 // Logo, name and version at the top, like a profile header.
+[[nodiscard]] QString PlatformName() {
+#ifdef Q_OS_WIN
+	return u"Windows"_q;
+#elif defined Q_OS_MAC
+	return u"macOS"_q;
+#else
+	return u"Linux"_q;
+#endif
+}
+
 void AddHero(not_null<Ui::VerticalLayout*> container) {
 	const auto hero = AddChrome(container)->add(
 		object_ptr<Ui::RpWidget>(container));
@@ -349,7 +365,9 @@ void AddHero(not_null<Ui::VerticalLayout*> container) {
 		p.drawText(
 			QRect(0, 18 + kLogoSize + 38, hero->width(), 20),
 			Qt::AlignHCenter | Qt::AlignVCenter,
-			u"Windows  \u2022  versiya %1"_q.arg(Update::CurrentVersion()));
+			u"%1  •  versiya %2"_q.arg(
+				PlatformName(),
+				Update::CurrentVersion()));
 	}, hero->lifetime());
 }
 
@@ -1002,6 +1020,148 @@ void TimeBox(
 	box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
 }
 
+void TextBox(
+		not_null<Ui::GenericBox*> box,
+		const QString &title,
+		const QString &placeholder,
+		const QString &current,
+		Fn<bool(QString)> save) {
+	box->setTitle(rpl::single(title));
+	const auto input = box->addRow(
+		object_ptr<Ui::InputField>(
+			box,
+			st::defaultInputField,
+			Ui::InputField::Mode::SingleLine,
+			rpl::single(placeholder),
+			current),
+		st::boxRowPadding);
+	box->addButton(rpl::single(u"Saqlash"_q), [=] {
+		if (!save(input->getLastText().trimmed())) {
+			input->showError();
+			return;
+		}
+		box->closeBox();
+	});
+	box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
+}
+
+void AddNetworkSection(
+		not_null<Ui::GenericBox*> box,
+		not_null<Window::SessionController*> controller) {
+	const auto container = box->verticalLayout();
+	AddSection(container, u"Qo'ng'iroq va tarmoq"_q);
+	AddToggle(
+		box,
+		Flag::ConfirmCalls,
+		u"Qo'ng'iroq oldidan so'rash"_q);
+	AddToggle(
+		box,
+		Flag::ProxyFeed,
+		u"Proxy ro'yxatidan avto-ulanish"_q);
+	const auto urlTitle = [] {
+		const auto url = ProxyFeed::Url();
+		return u"Ro'yxat manzili: "_q
+			+ (url.isEmpty() ? u"o'rnatilmagan"_q : url);
+	};
+	const auto urlLabel = box->lifetime().make_state<
+		rpl::variable<QString>>(urlTitle());
+	const auto urlButton = AddRow(box, urlLabel->value(), &st::menuIconLink);
+	urlButton->setClickedCallback([=] {
+		controller->show(Box(
+			TextBox,
+			u"Proxy ro'yxati manzili"_q,
+			u"https://..."_q,
+			ProxyFeed::Url(),
+			Fn<bool(QString)>([=](QString value) {
+				if (!value.isEmpty()
+					&& !value.startsWith(u"https://"_q, Qt::CaseInsensitive)) {
+					return false;
+				}
+				ProxyFeed::SetUrl(value);
+				*urlLabel = urlTitle();
+				return true;
+			})));
+	});
+	const auto statusTitle = [] {
+		const auto status = ProxyFeed::Status();
+		return u"Hozir yangilash"_q
+			+ (status.isEmpty() ? QString() : (u": "_q + status));
+	};
+	const auto statusLabel = box->lifetime().make_state<
+		rpl::variable<QString>>(statusTitle());
+	const auto refresh = AddRow(box, statusLabel->value(), &st::menuIconNetwork);
+	refresh->setClickedCallback([=] {
+		*statusLabel = u"Yuklanmoqda..."_q;
+		ProxyFeed::RefreshNow([=] {
+			*statusLabel = statusTitle();
+		});
+	});
+	AddText(
+		box,
+		u"Yoqilsa, ilova HTTPS manzildagi ro'yxatni (har qatorda bitta "
+		"tg://proxy yoki t.me/proxy havolasi) 6 soatda bir yuklab, "
+		"Telegram'ning proxy ro'yxatiga qo'shadi. Sizning proxylaringiz "
+		"o'chirilmaydi."_q);
+
+	AddSection(container, u"Minecraft server"_q);
+	const auto serverTitle = [] {
+		const auto host = McStatus::Host();
+		return u"Server manzili: "_q + (host.isEmpty()
+			? u"o'rnatilmagan"_q
+			: u"%1:%2"_q.arg(host).arg(McStatus::Port()));
+	};
+	const auto serverLabel = box->lifetime().make_state<
+		rpl::variable<QString>>(serverTitle());
+	const auto serverButton = AddRow(box, serverLabel->value(), &st::menuIconNetwork);
+	serverButton->setClickedCallback([=] {
+		const auto current = McStatus::Host().isEmpty()
+			? QString()
+			: u"%1:%2"_q.arg(McStatus::Host()).arg(McStatus::Port());
+		controller->show(Box(
+			TextBox,
+			u"Minecraft server (Bedrock)"_q,
+			u"host:port (masalan play.example.uz:19132)"_q,
+			current,
+			Fn<bool(QString)>([=](QString value) {
+				if (value.isEmpty()) {
+					McStatus::SetServer(QString(), 0);
+					*serverLabel = serverTitle();
+					return true;
+				}
+				const auto colon = value.lastIndexOf(':');
+				auto host = (colon > 0) ? value.left(colon) : value;
+				auto port = 19132;
+				if (colon > 0) {
+					auto ok = false;
+					port = value.mid(colon + 1).toInt(&ok);
+					if (!ok || port <= 0 || port > 65535) {
+						return false;
+					}
+				}
+				if (host.trimmed().isEmpty()) {
+					return false;
+				}
+				McStatus::SetServer(host, port);
+				*serverLabel = serverTitle();
+				return true;
+			})));
+	});
+	const auto mcStatus = box->lifetime().make_state<
+		rpl::variable<QString>>(u"Holat: bosib tekshiring"_q);
+	const auto check = AddRow(box, mcStatus->value(), &st::menuIconInfo);
+	check->setClickedCallback([=] {
+		*mcStatus = u"Holat: tekshirilmoqda..."_q;
+		McStatus::Check([=](QString text) {
+			*mcStatus = u"Holat: "_q + text;
+		});
+	});
+	AddText(
+		box,
+		u"Bedrock serveringiz online ekanini, nechta o'yinchi borligini va "
+		"ping'ini ko'rsatadi. \"Holat\" qatoriga bosganda serverga bitta UDP "
+		"so'rov yuboriladi."_q);
+}
+
 void AddBackupSection(
 		not_null<Ui::GenericBox*> box,
 		not_null<Window::SessionController*> controller) {
@@ -1170,7 +1330,7 @@ void AddBackupSection(
 
 [[nodiscard]] QString SpeedLabel() {
 	return u"Yuklash: "_q + SpeedText(DownloadSpeed())
-		+ u"  \u00B7  eng yuqori: "_q + SpeedText(DownloadPeak());
+		+ u"  ·  eng yuqori: "_q + SpeedText(DownloadPeak());
 }
 
 } // namespace
@@ -1198,6 +1358,8 @@ void SettingsBox(
 		const auto available = Update::AvailableBuild();
 		return (available > 0)
 			? u"Yangi versiya bor. Yangilash"_q
+			: (Update::InstalledBuild() > 0)
+			? u"Yangi versiya tayyor. Qayta ochish"_q
 			: (Update::CurrentBuild() > 0)
 			? u"Yangilanishni tekshirish (hozir: %1)"_q.arg(
 				Update::CurrentVersion())
@@ -1209,6 +1371,9 @@ void SettingsBox(
 	update->setClickedCallback([=] {
 		if (Update::AvailableBuild() > 0) {
 			Update::ShowBox(controller);
+			return;
+		} else if (Update::InstalledBuild() > 0) {
+			Core::Restart();
 			return;
 		}
 		Update::Check([=](Update::Result result) {
@@ -1241,6 +1406,28 @@ void SettingsBox(
 			: u"Beta o'chirildi: faqat barqaror versiyalar"_q);
 		Update::Check(nullptr);
 	});
+	Update::ProgressValue(
+	) | rpl::on_next([=] {
+		*updateLabel = updateTitle();
+	}, update->lifetime());
+	if (Update::AutoInstallSupported()) {
+		const auto autoUpdate = AddRow(
+			box,
+			rpl::single(u"Avtomatik yangilanish"_q),
+			&st::menuIconDownload);
+		autoUpdate->toggleOn(
+			rpl::single(Update::AutoInstall())
+		)->toggledValue() | rpl::on_next([=](bool value) {
+			if (value != Update::AutoInstall()) {
+				Update::SetAutoInstall(value);
+			}
+		}, autoUpdate->lifetime());
+		AddText(
+			box,
+			u"Yangi versiya fonda yuklab o'rnatiladi, ilova yopilmaydi. "
+			"U keyingi ochilishda ishga tushadi yoki chatlar ro'yxati "
+			"pastidagi \"qayta oching\" tugmasini bosing."_q);
+	}
 	AddSection(container, u"Umumiy"_q);
 	AddToggle(box, Flag::ShowId, u"ID ni ko'rsatish"_q);
 	AddToggle(
@@ -1294,7 +1481,7 @@ void SettingsBox(
 		u"Dasturchi paneli: mini-app va Telegram o'rtasidagi barcha "
 		"chaqiruvlar jurnali (MainButton, showPopup, openInvoice va "
 		"boshqalar) hamda ochilgan mini-appning initData'si. DevTools "
-		"yoqilsa, yangi ochilgan mini-appda o'ng tugma \u2192 Inspect "
+		"yoqilsa, yangi ochilgan mini-appda o'ng tugma → Inspect "
 		"(yoki F12) Chrome DevTools'ni ochadi: Console, Network, Elements."_q);
 
 	AddBackupSection(box, controller);
@@ -1619,8 +1806,21 @@ void SettingsBox(
 		box,
 		u"Chatni yashirish yoki qulflash uchun chatlar ro'yxatida chat ustiga "
 		"o'ng tugma bosing. Yashirin chatlarni ochish: qidiruv maydoniga "
-		"PIN ni yozing, yoki \u2630 menyudagi Ghost mode belgisini uzoq bosib "
+		"PIN ni yozing, yoki ☰ menyudagi Ghost mode belgisini uzoq bosib "
 		"turing, yoki yuqoridagi shortcut."_q);
+
+	AddSection(container, u"Matn"_q);
+	AddToggle(
+		box,
+		Flag::Translit,
+		QString::fromUtf8("Lotin \xE2\x86\x94 Kirill o'girish"));
+	AddText(
+		box,
+		u"Yozish maydonida matnni belgilab, o'ng tugma menyusidan "
+		"\"Lotin ↔ Kirill\" ni tanlang. Xabar menyusida ham shu band bor. "
+		"Havola, @username, #teg va buyruqlar o'zgarmaydi."_q);
+
+	AddNetworkSection(box, controller);
 
 	AddGap(container);
 	const auto uzbek = AddRow(box, rpl::single(u"O'zbek tili (to'liq, beta)"_q), &st::menuIconTranslate);
@@ -1769,7 +1969,7 @@ namespace {
 	};
 	const auto section = [&](const QString &title) {
 		lines.push_back(QString());
-		lines.push_back(u"\u2014 "_q + title + u" \u2014"_q);
+		lines.push_back(u"— "_q + title + u" —"_q);
 	};
 
 	section(u"Xabar"_q);
@@ -2097,7 +2297,7 @@ void SaveWholePack(
 					if (const auto again = weak.get()) {
 						SavePackTo(again, set, title, documents, folder);
 					}
-				});
+			});
 		}, [&](const MTPDmessages_stickerSetNotModified &) {
 		});
 	}).fail([=](const MTP::Error &error) {
