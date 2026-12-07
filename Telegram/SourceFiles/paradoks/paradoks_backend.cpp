@@ -463,6 +463,25 @@ void LookupEdits(
 			auto version = EditVersion();
 			version.date = TimeId(entry.value(u"ts"_q).toDouble());
 			version.text = entry.value(u"before"_q).toString();
+			// BUG FIX (#10): serverdagi tarix ilgari faqat yalang'och
+			// matnni ("before") qaytarardi - formatlash (bold, link va
+			// h.k.) boshqa qurilmadan so'ralganda butunlay yo'qolardi.
+			// backend/forwarder.py (_serialize_entities) bilan bir xil
+			// EntityType kodlari ishlatiladi (lib_ui/ui/text/text_entity.h).
+			const auto entitiesArray = entry.value(u"entities"_q).toArray();
+			if (!entitiesArray.isEmpty()) {
+				auto entities = EntitiesInText();
+				entities.reserve(entitiesArray.size());
+				for (const auto &entityValue : entitiesArray) {
+					const auto entityObject = entityValue.toObject();
+					entities.push_back(EntityInText(
+						EntityType(entityObject.value(u"type"_q).toInt()),
+						entityObject.value(u"offset"_q).toInt(),
+						entityObject.value(u"length"_q).toInt(),
+						entityObject.value(u"data"_q).toString()));
+				}
+				version.entities = std::move(entities);
+			}
 			versions.push_back(std::move(version));
 		}
 		if (found) {
