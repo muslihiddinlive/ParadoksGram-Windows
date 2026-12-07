@@ -13,10 +13,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history.h"
 #include "history/history_item.h"
 #include "main/main_session.h"
+#ifndef Q_OS_WIN
+#include "base/zlib_help.h"
+#endif // !Q_OS_WIN
 #include "ui/layers/show.h"
 #include "ui/widgets/popup_menu.h"
 #include "styles/style_menu_icons.h"
 
+#include <QtCore/QDateTime>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QJsonDocument>
@@ -66,6 +70,7 @@ constexpr auto kMaxLines = 40000;
 	return QFileInfo(name).suffix().toLower();
 }
 
+#ifdef Q_OS_WIN
 // Members of a zip are read with the system tar.exe (Windows 10 and newer).
 [[nodiscard]] QByteArray RunTar(const QStringList &arguments) {
 	auto process = QProcess();
@@ -103,6 +108,78 @@ constexpr auto kMaxLines = 40000;
 	}
 	return result;
 }
+
+#else // Q_OS_WIN
+// Members of a zip are read with the zip code that is already built into
+// the app (no external tools: GNU tar can not open zip files).
+constexpr auto kMaxArchiveSize = 128 * 1024 * 1024;
+constexpr auto kMaxMemberSize = 64 * 1024 * 1024;
+
+// Office files are read many times in a row (one call per slide or sheet),
+// so the last archive stays in memory.
+[[nodiscard]] QByteArray ArchiveBytes(const QString &path) {
+	static auto cachedPath = QString();
+	static auto cachedSize = qint64();
+	static auto cachedTime = QDateTime();
+	static auto cachedBytes = QByteArray();
+
+	const auto info = QFileInfo(path);
+	if (!info.exists() || info.size() > kMaxArchiveSize) {
+		return QByteArray();
+	}
+	if (cachedPath == path
+		&& cachedSize == info.size()
+		&& cachedTime == info.lastModified()
+		&& !cachedBytes.isEmpty()) {
+		return cachedBytes;
+	}
+	auto file = QFile(path);
+	if (!file.open(QIODevice::ReadOnly)) {
+		return QByteArray();
+	}
+	cachedBytes = file.readAll();
+	cachedPath = path;
+	cachedSize = info.size();
+	cachedTime = info.lastModified();
+	return cachedBytes;
+}
+
+[[nodiscard]] QByteArray ReadMember(
+		const QString &archive,
+		const QString &member) {
+	const auto bytes = ArchiveBytes(archive);
+	if (bytes.isEmpty()) {
+		return QByteArray();
+	}
+	auto zip = zlib::FileToRead(bytes);
+	const auto name = member.toUtf8();
+	const auto content = zip.readFileContent(
+		name.constData(),
+		zlib::kCaseSensitive,
+		kMaxMemberSize);
+	return (zip.error() == UNZ_OK) ? content : QByteArray();
+}
+
+[[nodiscard]] QStringList ListMembers(const QString &archive) {
+	auto result = QStringList();
+	const auto bytes = ArchiveBytes(archive);
+	if (bytes.isEmpty()) {
+		return result;
+	}
+	auto zip = zlib::FileToRead(bytes);
+	if (zip.goToFirstFile() != UNZ_OK) {
+		return result;
+	}
+	do {
+		const auto name = zip.getCurrentFileName();
+		if (!name.isEmpty()) {
+			result.push_back(name);
+		}
+	} while (zip.goToNextFile() == UNZ_OK);
+	return result;
+}
+
+#endif // Q_OS_WIN
 
 [[nodiscard]] int NumberIn(const QString &name) {
 	static const auto expression = QRegularExpression(u"(\\d+)"_q);
