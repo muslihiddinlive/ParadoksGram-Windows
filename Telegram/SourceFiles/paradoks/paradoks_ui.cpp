@@ -296,10 +296,16 @@ not_null<Settings::Button*> AddValueRow(
 		const auto at = text.indexOf(u": "_q);
 		return (at > 0) ? text.mid(at + 2) : QString();
 	};
+	// Build both producers in separate statements: the order in which the
+	// arguments of one call are evaluated is unspecified, and if the moved
+	// `combined` is evaluated before rpl::duplicate(combined) the name
+	// producer is empty, so neither the name nor the value is ever shown.
+	auto name = rpl::duplicate(combined) | rpl::map(nameOf);
+	auto value = std::move(combined) | rpl::map(valueOf);
 	return Settings::AddButtonWithLabel(
 		wrap->entity(),
-		rpl::duplicate(combined) | rpl::map(nameOf),
-		std::move(combined) | rpl::map(valueOf),
+		std::move(name),
+		std::move(value),
 		st::settingsButton,
 		Settings::IconDescriptor{ icon });
 }
