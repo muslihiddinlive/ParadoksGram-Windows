@@ -74,6 +74,11 @@ constexpr auto kDownloadPrefix = "https://github.com/"
 	"muslihiddinlive/ParadoksGram-Linux/releases/download/";
 constexpr auto kFeedUrl = "https://github.com/"
 	"muslihiddinlive/ParadoksGram-Linux/releases.atom";
+// The project site is the update service. It reads GitHub with its own token
+// (so GitHub's anonymous limit of 60 requests an hour per IP never applies to
+// the app, and a private repository keeps working) and passes the file
+// through. api.github.com and releases.atom remain as fallbacks.
+constexpr auto kSiteBase = "https://paradoksgram.pages.dev";
 constexpr auto kAssetName = "ParadoksGram-Linux-x64.tar.xz";
 constexpr auto kSevenAssetName = ""; // unused on Linux, never matches
 constexpr auto kManualUrl = "github.com/muslihiddinlive/"
@@ -182,6 +187,14 @@ struct State {
 		"Accept",
 		binary ? "application/octet-stream" : "application/vnd.github+json");
 	request.setRawHeader("User-Agent", "ParadoksGram-Windows");
+#ifndef Q_OS_WIN
+	if (url.toString().startsWith(QLatin1String(kSiteBase))) {
+		request.setRawHeader(
+			"User-Agent",
+			"ParadoksGram-Updater/Linux build "
+				+ QByteArray::number(CurrentBuild()));
+	}
+#endif // !Q_OS_WIN
 	request.setAttribute(
 		QNetworkRequest::RedirectPolicyAttribute,
 		QNetworkRequest::NoLessSafeRedirectPolicy);
@@ -1151,6 +1164,98 @@ void CheckViaFeed(const QString &apiProblem, Fn<void(Result)> done) {
 }
 #endif // !Q_OS_WIN
 
+// "previous" holds what the earlier sources said, so a failure of all of them
+// is reported as one problem.
+void CheckViaApi(const QString &previous, Fn<void(Result)> done) {
+	const auto reply = Network()->get(MakeRequest(QUrl(
+		QString::fromLatin1(kReleasesUrl))));
+	QObject::connect(reply, &QNetworkReply::finished, [=] {
+		reply->deleteLater();
+		const auto fetched = (reply->error() == QNetworkReply::NoError);
+		const auto ok = fetched && Parse(reply->readAll());
+		if (!ok) {
+			const auto problem = (previous.isEmpty()
+				? QString()
+				: previous + u"\n"_q)
+				+ (fetched
+					? u"API: javob o'qilmadi"_q
+					: u"API: "_q + ReplyProblem(reply));
+#ifndef Q_OS_WIN
+			CheckViaFeed(problem, done);
+			return;
+#else // !Q_OS_WIN
+			ReportUpdateProblem(u"yangilanish tekshiruvi"_q, problem);
+#endif // !Q_OS_WIN
+		}
+		if (done) {
+			done(!ok
+				? Result::Failed
+				: AvailableBuild() > 0
+				? Result::Newer
+				: Result::Latest);
+		}
+		// After "done": a check the user asked for updates right away.
+		if (ok) {
+			MaybeInstallSilently();
+		}
+	});
+}
+
+#ifndef Q_OS_WIN
+// First source on Linux: the project site. Any problem here only logs and
+// moves on to the GitHub API, then to releases.atom.
+void CheckViaSite(Fn<void(Result)> done) {
+	auto request = MakeRequest(QUrl(
+		QString::fromLatin1(kSiteBase) + u"/app/latest?platform=linux"_q));
+	request.setRawHeader("Accept", "application/json");
+	const auto reply = Network()->get(request);
+	QObject::connect(reply, &QNetworkReply::finished, [=] {
+		reply->deleteLater();
+		const auto fallback = [=](const QString &problem) {
+			Debug::Log(u"update: sayt: "_q + problem);
+			CheckViaApi(u"Sayt: "_q + problem, done);
+		};
+		if (reply->error() != QNetworkReply::NoError) {
+			fallback(ReplyProblem(reply));
+			return;
+		}
+		const auto object = QJsonDocument::fromJson(
+			reply->readAll()).object();
+		const auto build = object.value(u"build"_q).toInt();
+		const auto size = object.value(u"size"_q).toVariant().toLongLong();
+		const auto sha256 = object.value(u"sha256"_q).toString().toLower();
+		static const auto hex = QRegularExpression(u"^[0-9a-f]{64}$"_q);
+		if (build <= 0 || size <= 0 || !hex.match(sha256).hasMatch()) {
+			fallback(u"javob noto'g'ri"_q);
+			return;
+		}
+		if (build <= std::max(CurrentBuild(), Data().installed)) {
+			ApplyAvailable(Info());
+			if (done) {
+				done(Result::Latest);
+			}
+			return;
+		}
+		// The URL is built here, never taken from the answer. It pins the
+		// announced build, so a release that lands between the check and the
+		// download cannot make the hash disagree.
+		auto info = Info();
+		info.build = build;
+		info.zip = {
+			.url = QString::fromLatin1(kSiteBase)
+				+ u"/app/download?platform=linux&build=%1"_q.arg(build),
+			.sha256 = sha256,
+			.size = size,
+		};
+		ApplyAvailable(info);
+		if (done) {
+			done(Result::Newer);
+		}
+		MaybeInstallSilently();
+	});
+}
+#endif // !Q_OS_WIN
+
 } // namespace
 
 bool AutoInstallSupported() {
@@ -1188,35 +1293,11 @@ void Check(Fn<void(Result)> done) {
 		}
 		return;
 	}
-	const auto reply = Network()->get(MakeRequest(QUrl(
-		QString::fromLatin1(kReleasesUrl))));
-	QObject::connect(reply, &QNetworkReply::finished, [=] {
-		reply->deleteLater();
-		const auto fetched = (reply->error() == QNetworkReply::NoError);
-		const auto ok = fetched && Parse(reply->readAll());
-		if (!ok) {
-			const auto problem = fetched
-				? u"API: javob o'qilmadi"_q
-				: u"API: "_q + ReplyProblem(reply);
 #ifndef Q_OS_WIN
-			CheckViaFeed(problem, done);
-			return;
+	CheckViaSite(std::move(done));
 #else // !Q_OS_WIN
-			ReportUpdateProblem(u"yangilanish tekshiruvi"_q, problem);
+	CheckViaApi(QString(), std::move(done));
 #endif // !Q_OS_WIN
-		}
-		if (done) {
-			done(!ok
-				? Result::Failed
-				: AvailableBuild() > 0
-				? Result::Newer
-				: Result::Latest);
-		}
-		// After "done": a check the user asked for updates right away.
-		if (ok) {
-			MaybeInstallSilently();
-		}
-	});
 }
 
 void ShowBox(not_null<Window::SessionController*> controller) {
