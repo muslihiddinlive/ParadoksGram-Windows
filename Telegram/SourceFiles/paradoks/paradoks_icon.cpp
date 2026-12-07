@@ -27,6 +27,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QDir>
 #include <QtCore/QDirIterator>
 #include <QtCore/QFile>
+#include <QtCore/QProcess>
 #include <QtCore/QStandardPaths>
 #include <QtGui/QImage>
 #include <QtGui/QMouseEvent>
@@ -241,7 +242,38 @@ void UpdateShortcuts(int variant) {
 
 #else // Q_OS_WIN
 
+// The applications menu (and the taskbar under Wayland) takes the icon by
+// name from the user icon theme: the installer puts "paradoksgram.png" there
+// and the .desktop file says "Icon=paradoksgram". So the chosen variant is
+// simply written over that file.
 void UpdateShortcuts(int variant) {
+	const auto root = QStandardPaths::writableLocation(
+		QStandardPaths::GenericDataLocation);
+	if (root.isEmpty()) {
+		return;
+	}
+	const auto image = QImage(ResourcePath(variant, false));
+	if (image.isNull()) {
+		return;
+	}
+	const auto theme = root + u"/icons/hicolor"_q;
+	const auto folder = theme + u"/256x256/apps"_q;
+	if (!QDir().mkpath(folder)) {
+		return;
+	}
+	const auto saved = image.scaled(
+		256,
+		256,
+		Qt::IgnoreAspectRatio,
+		Qt::SmoothTransformation
+	).save(folder + u"/paradoksgram.png"_q, "PNG");
+	if (!saved) {
+		return;
+	}
+	// Best effort, so that the desktop notices the new file at once.
+	QProcess::startDetached(
+		u"gtk-update-icon-cache"_q,
+		{ u"-q"_q, u"-t"_q, u"-f"_q, theme });
 }
 
 #endif // Q_OS_WIN
