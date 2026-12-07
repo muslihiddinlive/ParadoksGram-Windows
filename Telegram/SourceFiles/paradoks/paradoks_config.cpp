@@ -119,6 +119,13 @@ bool Enabled(Flag flag) {
 
 void SetEnabled(Flag flag, bool value) {
 	EnsureLoaded();
+	// Settings rows push their initial value through here when the page
+	// opens. Without this check every row rewrote paradoks.ini (a full
+	// QSettings sync to disk each time, dozens per opening) and re-fired
+	// the ghost events although nothing had changed.
+	if (Values[int(flag)].load() == value) {
+		return;
+	}
 	Values[int(flag)] = value;
 	auto settings = QSettings(FilePath(), QSettings::IniFormat);
 	settings.setValue(QString::fromLatin1(kFlags[int(flag)].key), value);
