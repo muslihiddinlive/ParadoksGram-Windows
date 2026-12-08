@@ -1205,8 +1205,12 @@ void CheckViaApi(const QString &previous, Fn<void(Result)> done) {
 // First source on Linux: the project site. Any problem here only logs and
 // moves on to the GitHub API, then to releases.atom.
 void CheckViaSite(Fn<void(Result)> done) {
+	// The site only offers stable builds unless the beta channel is asked for.
+	const auto channel = BetaChannel() ? u"&channel=beta"_q : QString();
 	auto request = MakeRequest(QUrl(
-		QString::fromLatin1(kSiteBase) + u"/app/latest?platform=linux"_q));
+		QString::fromLatin1(kSiteBase)
+			+ u"/app/latest?platform=linux"_q
+			+ channel));
 	request.setRawHeader("Accept", "application/json");
 	const auto reply = Network()->get(request);
 	QObject::connect(reply, &QNetworkReply::finished, [=] {
@@ -1243,7 +1247,8 @@ void CheckViaSite(Fn<void(Result)> done) {
 		info.build = build;
 		info.zip = {
 			.url = QString::fromLatin1(kSiteBase)
-				+ u"/app/download?platform=linux&build=%1"_q.arg(build),
+				+ u"/app/download?platform=linux&build=%1"_q.arg(build)
+				+ channel,
 			.sha256 = sha256,
 			.size = size,
 		};
