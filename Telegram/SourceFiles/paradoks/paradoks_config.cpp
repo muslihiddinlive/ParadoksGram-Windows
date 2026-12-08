@@ -54,6 +54,9 @@ constexpr auto kFlags = std::array<FlagInfo, kCount>{ {
 	{ "hidden_in_search", false },
 	{ "web_devtools", false },
 	{ "strip_metadata", true },
+	{ "translit", true },
+	{ "confirm_calls", false },
+	{ "proxy_feed", false },
 } };
 
 std::array<std::atomic<bool>, kCount> Values;
