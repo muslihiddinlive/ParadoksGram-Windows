@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "paradoks/paradoks_section.h"
 
+#include "paradoks/paradoks_extras_ui.h"
+
 #include "settings/settings_common.h"
 #include "ui/vertical_list.h"
 #include "ui/wrap/vertical_layout.h"
@@ -37,6 +39,9 @@ template <Category Value>
 void ParadoksCategoryPage<Value>::setupContent() {
 	const auto content = Ui::CreateChild<Ui::VerticalLayout>(this);
 	Paradoks::BuildSettings(content, this->controller(), Value);
+	if constexpr (Value == Category::Privacy) {
+		Paradoks::AddExtraSettings(content, this->controller());
+	}
 	Ui::ResizeFitChild(this, content);
 }
 
