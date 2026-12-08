@@ -41,6 +41,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/view/history_view_top_peers_selector.h"
 #include "history/history_inner_widget_accessibility.h"
 #include "history/history_item_components.h"
+#include "paradoks/paradoks_linkclone.h"
 #include "history/history_item_text.h"
 #include "payments/payments_reaction_process.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
@@ -3735,6 +3736,11 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 					QGuiApplication::clipboard()->setText(text);
 				},
 				&st::menuIconCopy);
+			Paradoks::LinkClone::AddButtonActions(
+				_menu.get(),
+				_controller,
+				link,
+				itemId);
 		} else if (item
 			&& item->hasDirectLink()
 			&& isUponSelected != 2
