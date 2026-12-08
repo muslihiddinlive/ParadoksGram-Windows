@@ -6,7 +6,6 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/history_item.h"
-#include "paradoks/paradoks_ads.h"
 
 #include "api/api_premium.h"
 #include "api/api_sensitive_content.h"
@@ -3890,7 +3889,6 @@ void HistoryItem::toggleReaction(
 	} else {
 		_reactions->add(reaction, addToRecent);
 	}
-	Paradoks::Ads::OnInteraction(_history);
 	_history->owner().notifyItemDataChange(this);
 }
 
