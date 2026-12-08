@@ -21,6 +21,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <QtCore/QAbstractNativeEventFilter>
 #include <QtCore/QCoreApplication>
+#include <QtCore/QDateTime>
 #include <QtCore/QPointer>
 #include <QtCore/QSettings>
 #include <QtCore/QTimer>
@@ -206,7 +207,10 @@ struct Grab {
 	uint keycode = 0;
 	bool held = false;
 	xcb_timestamp_t released = 0;
+	qint64 armedAt = 0;
 };
+
+constexpr auto kArmDelayMs = qint64(1200);
 
 [[nodiscard]] std::array<Grab, int(Slot::kCount)> &Grabs() {
 	static auto result = std::array<Grab, int(Slot::kCount)>();
@@ -292,6 +296,7 @@ using UngrabKeyRequest = xcb_void_cookie_t(
 	}
 	grab.modifiers = modifiers;
 	grab.keycode = keycode;
+	grab.armedAt = QDateTime::currentMSecsSinceEpoch() + kArmDelayMs;
 	return true;
 }
 
@@ -327,6 +332,9 @@ public:
 				return true;
 			} else if (grab.modifiers != (event->state & kModifierMask)) {
 				continue;
+			}
+			if (QDateTime::currentMSecsSinceEpoch() < grab.armedAt) {
+				return true; // Just registered, the keys are still held.
 			}
 			// Auto-repeat must not flip the switch over and over.
 			const auto repeat = grab.held
@@ -528,12 +536,16 @@ QString Title(Slot slot) {
 }
 
 void ShowOverlay(bool ghostOn) {
+#ifndef Q_OS_LINUX // Not safe with every X11 compositor.
 	static auto current = QPointer<Overlay>();
 	if (current) {
 		current->close();
 	}
 	current = new Overlay(ghostOn);
 	current->flash();
+#else // !Q_OS_LINUX
+	(void)ghostOn;
+#endif // !Q_OS_LINUX
 }
 
 void ToggleGhost() {
