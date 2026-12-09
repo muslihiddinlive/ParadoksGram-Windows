@@ -830,6 +830,14 @@ void ChooseDbTarget(
 		controller,
 		[=](not_null<Data::Thread*> thread) {
 			SetDbTarget(session, thread->peer()->id);
+			if (Backend::Connected(session)) {
+				Backend::SetTarget(session, thread->peer()->id, [=](bool ok) {
+					if (!ok) {
+						controller->showToast(
+							u"Server Media bazasi chatini almashtirmadi"_q);
+					}
+				});
+			}
 			if (done) {
 				done();
 			}

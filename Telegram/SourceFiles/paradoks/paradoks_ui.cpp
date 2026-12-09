@@ -71,6 +71,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QFileInfo>
 #include <QtCore/QDateTime>
 #include <QtCore/QRegularExpression>
+#include <QtCore/QUrl>
 #include <QtGui/QClipboard>
 #include <QtGui/QImage>
 #include <QtGui/QPainter>
@@ -602,6 +603,21 @@ void AddBubble(
 	}
 }
 
+[[nodiscard]] QString BackendStatusText(const QString &state) {
+	if (state == u"connected"_q) {
+		return u"Holat: ishlayapti"_q;
+	} else if (state == u"reconnecting"_q) {
+		return u"Holat: server Telegram bilan qayta ulanmoqda"_q;
+	} else if (state == u"target_unavailable"_q) {
+		return u"Holat: server Media bazasi chatini topa olmayapti. Boshqa chat tanlang"_q;
+	} else if (state == u"revoked"_q) {
+		return u"Holat: seans Telegram'da bekor qilingan. Qayta ulang"_q;
+	} else if (state == u"unreachable"_q) {
+		return u"Holat: serverga yetib bo'lmadi"_q;
+	}
+	return u"Holat: ulanmagan"_q;
+}
+
 void EditsBox(
 		not_null<Ui::GenericBox*> box,
 		std::vector<EditVersion> versions,
@@ -1103,6 +1119,10 @@ void AddBackupSection(
 	clearTarget->setClickedCallback([=] {
 		SetDbTarget(session, PeerId());
 		*target = u"Media bazasi: "_q + DbTargetName(session);
+		if (Backend::Connected(session)) {
+			controller->showToast(
+				u"Server hali ham eski chatga nusxalayapti. To'xtatish uchun \"Serverdan uzish\"ni bosing."_q);
+		}
 	});
 	AddText(
 		box,
@@ -1146,39 +1166,38 @@ void AddBackupSection(
 	const auto backendStatusLabel = box->lifetime().make_state<
 		rpl::variable<QString>>(
 			Backend::Connected(session)
-				? u"Holat: ulangan"_q
+				? u"Holat: tekshirilmoqda..."_q
 				: u"Holat: ulanmagan"_q);
+	const auto refreshBackendStatus = [=] {
+		Backend::CheckStatus(session, [=](QString state) {
+			*backendStatusLabel = BackendStatusText(state);
+		});
+	};
+	if (Backend::Connected(session)) {
+		refreshBackendStatus();
+	}
 	const auto backendStatusButton = AddRow(
 		box,
 		backendStatusLabel->value(),
 		&st::menuIconChannel);
-	backendStatusButton->setClickedCallback([=] {
-		Backend::CheckStatus(session, [=](bool connected) {
-			*backendStatusLabel = connected
-				? u"Holat: ulangan"_q
-				: u"Holat: ulanmagan"_q;
-		});
-	});
+	backendStatusButton->setClickedCallback(refreshBackendStatus);
 
-	const auto connectButton = AddRow(
-		box,
-		rpl::single(u"Serverga ulash"_q),
-		&st::menuIconChannel);
-	connectButton->setClickedCallback([=] {
-		const auto target = DbTarget(session);
-		if (!target) {
-			*backendStatusLabel = u"Avval yuqorida \"Media bazasi\" chatini tanlang"_q;
-			return;
-		}
+	const auto startConnect = [=](PeerId target) {
 		*backendStatusLabel = u"Ulanmoqda..."_q;
 		Backend::Connect(
 			session,
 			target,
 			[=](QString status) { *backendStatusLabel = status; },
-			[=] { *backendStatusLabel = u"Holat: ulangan"_q; },
+			[=] { refreshBackendStatus(); },
 			[=] {
 				controller->show(Box([=](not_null<Ui::GenericBox*> inner) {
 					inner->setTitle(rpl::single(u"Bulut parol"_q));
+					inner->addRow(
+						object_ptr<Ui::FlatLabel>(
+							inner,
+							u"Akkauntingizda ikki bosqichli tasdiqlash yoqilgan. Parol bir martalik serverga yuboriladi va saqlanmaydi."_q,
+							st::boxLabel),
+						st::boxRowPadding);
 					// PARADOKS: Ui::PasswordInput CI'da addRow bilan mos
 					// kelmadi (konstruktor/shablon muammosi) - xavfsizroq va
 					// kafolatlangan ishlaydigan Ui::InputField'ga o'tamiz.
@@ -1196,16 +1215,63 @@ void AddBackupSection(
 						Backend::SubmitPassword(
 							session,
 							password,
-							[=] { *backendStatusLabel = u"Holat: ulangan"_q; },
+							[=] { refreshBackendStatus(); },
 							[=](QString error) {
 								*backendStatusLabel = error;
 							});
 						inner->closeBox();
 					});
-					inner->addButton(tr::lng_cancel(), [=] { inner->closeBox(); });
+					inner->addButton(tr::lng_cancel(), [=] {
+						Backend::Disconnect(session, nullptr);
+						*backendStatusLabel = u"Holat: ulanmagan"_q;
+						inner->closeBox();
+					});
 				}));
 			},
 			[=](QString error) { *backendStatusLabel = error; });
+	};
+
+	const auto connectButton = AddRow(
+		box,
+		rpl::single(u"Serverga ulash"_q),
+		&st::menuIconChannel);
+	connectButton->setClickedCallback([=] {
+		const auto target = DbTarget(session);
+		if (!target) {
+			*backendStatusLabel = u"Avval yuqorida \"Media bazasi\" chatini tanlang"_q;
+			return;
+		}
+		const auto targetName = DbTargetName(session);
+		controller->show(Box([=](not_null<Ui::GenericBox*> inner) {
+			inner->setTitle(rpl::single(u"Server akkauntingizga kiradi"_q));
+			inner->addRow(
+				object_ptr<Ui::FlatLabel>(
+					inner,
+					u"Davom etsangiz, %1 serveri akkauntingizga alohida seans "
+					"sifatida kiradi (Sozlamalar > Qurilmalar'da \"ParadoksGram "
+					"Media Backup\" nomi bilan ko'rinadi) va kiruvchi BARCHA "
+					"xabarlaringiz nusxasini \"%2\" chatiga yuboradi: matn ham, "
+					"media ham, shaxsiy chatlar va guruhlar ham. Kompyuteringiz "
+					"o'chiq bo'lsa ham ishlayveradi.\n\n"
+					"- Server shu seans orqali xabarlaringizni o'qiy oladi. "
+					"Unga faqat ishonadigan odamlar serverini ulang.\n"
+					"- Ikki bosqichli parolingiz bo'lsa, u bir martalik "
+					"serverga yuboriladi (saqlanmaydi).\n"
+					"- Forward taqiqlangan chatlar va o'zi o'chadigan media "
+					"nusxalanmaydi.\n"
+					"- Server siz online ekaningizni yashirib turadi.\n"
+					"- Istalgan vaqtda \"Serverdan uzish\" yoki Qurilmalar "
+					"ro'yxatidan uzishingiz mumkin."_q.arg(
+						QUrl(Backend::Url()).host(),
+						targetName),
+					st::boxLabel),
+				st::boxRowPadding);
+			inner->addButton(rpl::single(u"Roziman, ulash"_q), [=] {
+				inner->closeBox();
+				startConnect(target);
+			});
+			inner->addButton(tr::lng_cancel(), [=] { inner->closeBox(); });
+		}));
 	});
 
 	const auto disconnectButton = AddRow(
@@ -1214,18 +1280,26 @@ void AddBackupSection(
 		&st::menuIconDelete);
 	disconnectButton->setClickedCallback([=] {
 		Backend::Disconnect(session, [=](bool ok) {
-			*backendStatusLabel = u"Holat: ulanmagan"_q;
+			*backendStatusLabel = ok
+				? u"Holat: ulanmagan"_q
+				: u"Serverga yetib bo'lmadi. Qayta urining yoki \"Faqat shu qurilmadan olib tashlash\"ni bosing."_q;
 		});
+	});
+	const auto forgetButton = AddRow(
+		box,
+		rpl::single(u"Faqat shu qurilmadan olib tashlash"_q),
+		&st::menuIconDelete);
+	forgetButton->setClickedCallback([=] {
+		Backend::ForgetLocally(session);
+		*backendStatusLabel = u"Holat: ulanmagan (server seansini Qurilmalar ro'yxatidan o'zingiz uzing)"_q;
 	});
 	AddText(
 		box,
-		u"Bu - serverda (siz deploy qilgan \"ParadoksGram Media Backend\"), "
-		"akkauntga bog'langan, qurilmadan mustaqil sessiya orqali ishlaydi: "
-		"xabarlar (matnli va mediali) tanlangan \"Media bazasi\" chatiga "
-		"ilova/qurilma o'chiq bo'lsa ham forward qilinadi, va o'chirilgan "
-		"xabarlar istalgan qurilmadan (boshqasidan login qilingan bo'lsa "
-		"ham) tiklanadi - chunki moslashtirish xaritasi shu serverda "
-		"saqlanadi, faqat shu qurilmada emas."_q);
+		u"Server akkauntga alohida seans bilan kiradi: kiruvchi xabarlar "
+		"tanlangan \"Media bazasi\" chatiga qurilma o'chiq bo'lsa ham "
+		"forward qilinadi va o'chirilgan xabarlar istalgan qurilmadan "
+		"tiklanadi. Ulanish kaliti faqat shu qurilmada saqlanadi; kalit "
+		"yo'qolsa qayta ulashingiz kerak bo'ladi."_q);
 
 	AddSection(container, u"Diagnostika"_q);
 	const auto logButton = AddRow(box, rpl::single(u"Diagnostika jurnalini nusxalash"_q), &st::menuIconCopy);

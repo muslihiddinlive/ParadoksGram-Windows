@@ -21,11 +21,14 @@ namespace Paradoks::Backend {
 [[nodiscard]] QString Url();
 void SetUrl(const QString &url);
 
-// Shu session uchun serverda forward ishga tushirilganmi (oxirgi marta
-// muvaffaqiyatli ulanilganidan beri) - faqat lokal belgi, serverdan qayta
-// so'ramaydi (buni "Holatni tekshirish" tugmasi qiladi).
+// Shu akkaunt uchun serverga ulanilganmi: ulanishda olingan kalit saqlangan
+// va oxirgi bilingan holat ishlayotgan (yoki noma'lum) bo'lsa true.
 [[nodiscard]] bool Connected(not_null<Main::Session*> session);
-void CheckStatus(not_null<Main::Session*> session, Fn<void(bool)> done);
+
+// Serverdan haqiqiy holatni so'raydi: connected | reconnecting |
+// target_unavailable | revoked | disconnected | unreachable. Server kalitni
+// tanimasa, lokal yozuv ham o'chiriladi.
+void CheckStatus(not_null<Main::Session*> session, Fn<void(QString)> done);
 
 // Serverga "media bazasi"ni ulash: QR-login tokenini olib, O'ZIMIZNING
 // (allaqachon login qilingan) sessiyamiz orqali auth.acceptLoginToken bilan
@@ -33,7 +36,8 @@ void CheckStatus(not_null<Main::Session*> session, Fn<void(bool)> done);
 // jonli sessiyasi hech qachon serverga yuborilmaydi), so'ng backend
 // tasdiqlaganini bir necha soniyada poll qilib kutadi. Bu ulanish akkountga,
 // qaysi qurilma yoki ilovadan (Android, Windows) chaqirilganidan qat'i
-// nazar bir xil ishlaydi.
+// nazar bir xil ishlaydi. Muvaffaqiyatda server bergan kalit saqlanadi va
+// keyingi barcha so'rovlarda ishlatiladi.
 void Connect(
 	not_null<Main::Session*> session,
 	PeerId targetChatId,
@@ -49,13 +53,19 @@ void SubmitPassword(
 	Fn<void()> done,
 	Fn<void(QString)> fail);
 
-// Nishon chatni o'zgartiradi (server allaqachon ulangan bo'lsa).
+// Nishon chatni o'zgartiradi (server allaqachon ulangan bo'lsa); server chatni
+// topib, unga yozib ko'rgandan keyingina true qaytadi.
 void SetTarget(
 	not_null<Main::Session*> session,
 	PeerId targetChatId,
 	Fn<void(bool)> done);
 
+// Serverga seansni bekor qilishni buyuradi. Serverga yetib bo'lmasa false
+// qaytadi va lokal yozuv saqlanadi.
 void Disconnect(not_null<Main::Session*> session, Fn<void(bool)> done);
+
+// Serverga murojaat qilmasdan faqat shu qurilmadagi yozuvni o'chiradi.
+void ForgetLocally(not_null<Main::Session*> session);
 
 // O'chirilgan (yoki hali yuklab olinmagan) xabarning backup nusxasini
 // SERVERDAN so'raydi - lokal DbMap'da yozuv topilmaganda ishlatiladi
