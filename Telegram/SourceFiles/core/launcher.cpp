@@ -343,7 +343,11 @@ void Launcher::init() {
 	prepareSettings();
 	initQtMessageLogging();
 
-	QApplication::setApplicationName(u"TelegramDesktop"_q);
+	// Was hardcoded to "TelegramDesktop", which made this app share its data
+	// folder AND its single-instance IPC name with the official Telegram
+	// Desktop: opening this app with the official one already running just
+	// activated the official app's window instead of opening its own.
+	QApplication::setApplicationName(AppName.utf16());
 
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
 	// fallback session management is useless for tdesktop since it doesn't have

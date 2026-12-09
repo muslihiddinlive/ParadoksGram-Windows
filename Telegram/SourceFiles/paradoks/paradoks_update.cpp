@@ -9,8 +9,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "core/application.h"
 #include "paradoks/paradoks_config.h"
+#include "paradoks/paradoks_debug.h"
+#include "paradoks/paradoks_icon.h"
+#include "paradoks/paradoks_report.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <memory>
 #include <vector>
 
@@ -25,8 +29,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QPointer>
 #include <QtCore/QProcess>
 #include <QtCore/QRegularExpression>
+#include <QtCore/QSet>
 #include <QtCore/QTimer>
 #include <QtCore/QtGlobal>
+#include <QtGui/QImage>
 #include <QtNetwork/QNetworkAccessManager>
 #include <QtNetwork/QNetworkReply>
 #include <QtNetwork/QNetworkRequest>
@@ -50,16 +56,39 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 namespace Paradoks::Update {
 namespace {
 
+#ifdef Q_OS_WIN
 constexpr auto kReleasesUrl = "https://api.github.com/repos/"
-	"muslihiddinlive/ParadoksGram-Windows/releases?per_page=10";
+	"muslihiddinlive/ParadoksGram-Windows/releases?per_page=30";
 constexpr auto kDownloadPrefix = "https://github.com/"
 	"muslihiddinlive/ParadoksGram-Windows/releases/download/";
 constexpr auto kAssetName = "ParadoksGram-Windows-x64.zip";
 constexpr auto kSevenAssetName = "ParadoksGram-Windows-x64.7z";
+constexpr auto kManualUrl = "github.com/muslihiddinlive/"
+	"ParadoksGram-Windows/releases";
+#else // Q_OS_WIN
+// The Linux build lives in a separate repo/release stream (its own CI
+// packages it there), unlike Windows where this very repo is the feed.
+constexpr auto kReleasesUrl = "https://api.github.com/repos/"
+	"muslihiddinlive/ParadoksGram-Linux/releases?per_page=30";
+constexpr auto kDownloadPrefix = "https://github.com/"
+	"muslihiddinlive/ParadoksGram-Linux/releases/download/";
+constexpr auto kFeedUrl = "https://github.com/"
+	"muslihiddinlive/ParadoksGram-Linux/releases.atom";
+// The project site is the update service. It reads GitHub with its own token
+// (so GitHub's anonymous limit of 60 requests an hour per IP never applies to
+// the app, and a private repository keeps working) and passes the file
+// through. api.github.com and releases.atom remain as fallbacks.
+constexpr auto kSiteBase = "https://paradoksgram.pages.dev";
+constexpr auto kAssetName = "ParadoksGram-Linux-x64.tar.xz";
+constexpr auto kSevenAssetName = ""; // unused on Linux, never matches
+constexpr auto kManualUrl = "github.com/muslihiddinlive/"
+	"ParadoksGram-Linux/releases";
+#endif // Q_OS_WIN
 constexpr auto kMinExeSize = 5 * 1024 * 1024;
 constexpr auto kParallelMinSize = qint64(2 * 1024 * 1024);
 constexpr auto kParallelParts = 6;
 constexpr auto kChunkTries = 5;
+constexpr auto kSilentTries = 3; // Per build and per session.
 
 struct Source {
 	QString url;
@@ -98,6 +127,7 @@ struct Job {
 	Source source;
 	bool cancelled = false;
 	bool finished = false;
+	bool silent = false; // No restart and no error box.
 	Fn<void(const QString &)> status;
 	Fn<void(const QString &)> fail;
 
@@ -128,6 +158,9 @@ struct State {
 	rpl::event_stream<QString> failed;
 	std::shared_ptr<Job> job;
 	bool started = false;
+	int installed = 0; // Installed silently, waiting for a restart.
+	int failedBuild = 0;
+	int failures = 0;
 };
 
 [[nodiscard]] State &Data() {
@@ -154,6 +187,14 @@ struct State {
 		"Accept",
 		binary ? "application/octet-stream" : "application/vnd.github+json");
 	request.setRawHeader("User-Agent", "ParadoksGram-Windows");
+#ifndef Q_OS_WIN
+	if (url.toString().startsWith(QLatin1String(kSiteBase))) {
+		request.setRawHeader(
+			"User-Agent",
+			"ParadoksGram-Updater/Linux build "
+				+ QByteArray::number(CurrentBuild()));
+	}
+#endif // !Q_OS_WIN
 	request.setAttribute(
 		QNetworkRequest::RedirectPolicyAttribute,
 		QNetworkRequest::NoLessSafeRedirectPolicy);
@@ -179,12 +220,56 @@ struct State {
 	};
 }
 
+[[nodiscard]] QString ReplyProblem(QNetworkReply *reply) {
+	const auto code = reply->attribute(
+		QNetworkRequest::HttpStatusCodeAttribute).toInt();
+	return u"HTTP %1 (%2)"_q.arg(code).arg(reply->errorString());
+}
+
+// A problem with the update check or install goes to the log always, and to
+// the developer only when the person allowed reports (Flag::ErrorReports).
+// It carries no account data (null session) and is sent once per distinct
+// problem per run, so the hourly retry does not repeat it.
+void ReportUpdateProblem(const QString &kind, const QString &details) {
+	Debug::Log(u"update: "_q + kind + u": "_q + details);
+	if (!Enabled(Flag::ErrorReports)) {
+		return;
+	}
+	static auto sent = QSet<QString>();
+	const auto key = kind + u"|"_q + details;
+	if (sent.contains(key)) {
+		return;
+	}
+	sent.insert(key);
+	Report::Send(nullptr, kind, details);
+}
+
+void ApplyAvailable(const Info &best) {
+	auto &state = Data();
+	const auto have = std::max(CurrentBuild(), state.installed);
+	state.available = (best.build > have) ? best : Info();
+	if (state.available.build > 0
+		&& state.progress.current() == kProgressRestart) {
+		state.progress = -1;
+	}
+	state.availableBuild = (state.available.build > 0)
+		? state.available.build
+		: state.installed;
+	if (state.available.build <= 0 && state.installed > 0) {
+		state.progress = kProgressRestart;
+	}
+}
+
 bool Parse(const QByteArray &data) {
 	const auto document = QJsonDocument::fromJson(data);
 	if (!document.isArray()) {
 		return false;
 	}
-	static const auto tagRegex = QRegularExpression(u"^build-(\\d+)$"_q);
+	static const auto stableRegex = QRegularExpression(
+		u"^build-(\\d+)$"_q);
+	static const auto betaRegex = QRegularExpression(
+		u"^(?:build|beta)-(\\d+)$"_q);
+	const auto &tagRegex = BetaChannel() ? betaRegex : stableRegex;
 	auto best = Info();
 	for (const auto &value : document.array()) {
 		const auto release = value.toObject();
@@ -215,14 +300,19 @@ bool Parse(const QByteArray &data) {
 			best = found;
 		}
 	}
-	auto &state = Data();
-	state.available = (best.build > CurrentBuild()) ? best : Info();
-	state.availableBuild = state.available.build;
+	ApplyAvailable(best);
 	return true;
 }
 
 void SetProgress(int percent) {
 	Data().progress = percent;
+}
+
+// Remembered at start: once the binary is replaced under a running
+// process, the system no longer reports the original path reliably.
+[[nodiscard]] const QString &ExecutablePath() {
+	static const auto result = QCoreApplication::applicationFilePath();
+	return result;
 }
 
 [[nodiscard]] QString QuoteArg(const QString &text) {
@@ -278,7 +368,145 @@ bool LaunchApplyScript(
 #endif // Q_OS_WIN
 }
 
+#ifndef Q_OS_WIN
+// Mirrors install.sh: the icon and .desktop file can change between
+// releases too (new branding, new MIME types, ...), so a self-update
+// should refresh them the same way a fresh install would, not just swap
+// the binary. Best-effort: a failure here never fails the update itself,
+// the binary is already replaced by the time this runs.
+void RefreshLinuxIntegration(const QString &out, const QString &target) {
+	const auto home = QDir::homePath();
+	const auto iconsDir = home
+		+ u"/.local/share/icons/hicolor/256x256/apps"_q;
+	const auto appsDir = home + u"/.local/share/applications"_q;
+	QDir().mkpath(iconsDir);
+	QDir().mkpath(appsDir);
+
+	// Keep the icon the user picked; the packaged one is the default.
+	const auto variant = AppIcon::Current();
+	const auto dest = iconsDir + u"/paradoksgram.png"_q;
+	const auto icon = out + u"/paradoksgram.png"_q;
+	if (variant > 0) {
+		QImage(AppIcon::ResourcePath(variant, false)).save(dest, "PNG");
+	} else if (QFileInfo::exists(icon)) {
+		QFile::remove(dest);
+		QFile::copy(icon, dest);
+	}
+
+	// An Exec= value is quoted below, and these characters cannot be
+	// escaped safely there (same rule as install.sh): keep the existing
+	// .desktop file in that case.
+	const auto unsafeExec = [&] {
+		const auto bad = u"\"\\$`%\n"_q;
+		for (const auto ch : target) {
+			if (bad.contains(ch)) {
+				return true;
+			}
+		}
+		return false;
+	}();
+	const auto desktopSource = out + u"/paradoksgram.desktop"_q;
+	auto desktopFile = QFile(desktopSource);
+	if (!unsafeExec && desktopFile.open(QIODevice::ReadOnly)) {
+		auto contents = QString::fromUtf8(desktopFile.readAll());
+		desktopFile.close();
+		contents.replace(u"@EXEC@"_q, u"\""_q + target + u"\""_q);
+		const auto dest = appsDir + u"/paradoksgram.desktop"_q;
+		auto desktopOut = QFile(dest);
+		if (desktopOut.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+			desktopOut.write(contents.toUtf8());
+		}
+	}
+
+	QProcess::execute(u"update-desktop-database"_q, { appsDir });
+	QProcess::execute(u"touch"_q, { home + u"/.local/share/icons/hicolor"_q });
+}
+
+void ApplyLinux(const std::shared_ptr<Job> &job) {
+	const auto source = job->dir + u"/out/Telegram"_q;
+	auto exe = QFile(source);
+	auto header = QByteArray();
+	if (exe.open(QIODevice::ReadOnly)) {
+		header = exe.read(4);
+		exe.close();
+	}
+	if (!QFileInfo::exists(source)
+		|| QFileInfo(source).size() < kMinExeSize
+		|| header != "\x7f""ELF") {
+		job->fail(u"Arxiv ichida Telegram topilmadi yoki buzilgan."_q);
+		return;
+	}
+
+	const auto target = ExecutablePath();
+	const auto staged = target + u".new"_q;
+	QFile::remove(staged);
+	if (!QFile::copy(source, staged)) {
+		job->fail(u"Yangi faylni joyiga nusxalab bo'lmadi."_q);
+		return;
+	}
+	QFile::setPermissions(
+		staged,
+		QFile::permissions(staged)
+			| QFileDevice::ExeOwner
+			| QFileDevice::ExeGroup
+			| QFileDevice::ExeOther);
+
+	// Atomic rename over the currently running binary: on Linux the old
+	// file's data stays available to this still-running process through
+	// its inode, so replacing the path is safe even before we quit below
+	// (unlike Windows, no "wait for the process to exit first" is needed).
+	const auto stagedPath = QFile::encodeName(staged);
+	const auto targetPath = QFile::encodeName(target);
+	if (std::rename(stagedPath.constData(), targetPath.constData()) != 0) {
+		QFile::remove(staged);
+		job->fail(u"Eski faylni almashtirib bo'lmadi."_q);
+		return;
+	}
+	RefreshLinuxIntegration(job->dir + u"/out"_q, target);
+
+	if (job->silent) {
+		job->finished = true;
+		auto &state = Data();
+		state.installed = job->info.build;
+		if (state.available.build <= state.installed) {
+			state.available = Info();
+			state.availableBuild = state.installed;
+			state.progress = kProgressRestart;
+		} else {
+			// An even newer build showed up while this one was installing.
+			state.progress = -1;
+		}
+		return;
+	}
+
+	// The new copy must not start while this process still holds the
+	// single-instance socket: it would just hand focus to us and exit, and
+	// we are quitting, so the app would end up closed. A tiny shell waits
+	// for this pid to be gone (at most ~30 seconds), then starts the app.
+	if (!QProcess::startDetached(u"/bin/sh"_q, {
+		u"-c"_q,
+		u"i=0; while kill -0 \"$1\" 2>/dev/null && [ $i -lt 150 ]; "
+			"do sleep 0.2; i=$((i+1)); done; exec \"$2\""_q,
+		u"paradoks-update"_q,
+		QString::number(QCoreApplication::applicationPid()),
+		target,
+	})) {
+		// The file is already replaced either way; a manual relaunch will
+		// pick up the new version.
+	}
+	job->finished = true;
+	job->status(u"Yangilanmoqda... ilova qayta ochiladi."_q);
+	QTimer::singleShot(300, [] {
+		Core::Quit();
+	});
+}
+#endif // !Q_OS_WIN
+
 void Apply(const std::shared_ptr<Job> &job) {
+#ifndef Q_OS_WIN
+	ApplyLinux(job);
+	return;
+#else // !Q_OS_WIN
 	const auto source = job->dir + u"/out/Telegram.exe"_q;
 	auto exe = QFile(source);
 	auto header = QByteArray();
@@ -334,6 +562,7 @@ void Apply(const std::shared_ptr<Job> &job) {
 	QTimer::singleShot(1500, [] {
 		Core::Quit();
 	});
+#endif // !Q_OS_WIN
 }
 
 void Download(const std::shared_ptr<Job> &job, const Source &source);
@@ -372,14 +601,66 @@ void WriteReady(const std::shared_ptr<Job> &job) {
 }
 
 [[nodiscard]] bool PreparedReady(const QString &dir, int build) {
+#ifdef Q_OS_WIN
+	const auto exe = dir + u"/out/Telegram.exe"_q;
+#else // Q_OS_WIN
+	const auto exe = dir + u"/out/Telegram"_q;
+#endif // Q_OS_WIN
 	return (build > 0)
 		&& (ReadyBuild(dir) == build)
-		&& (QFileInfo(dir + u"/out/Telegram.exe"_q).size() >= kMinExeSize);
+		&& (QFileInfo(exe).size() >= kMinExeSize);
 }
 
 [[nodiscard]] QString UpdateDir() {
 	return QDir::tempPath() + u"/ParadoksGram-update"_q;
 }
+
+#ifndef Q_OS_WIN
+void ExtractLinux(const std::shared_ptr<Job> &job, const QString &out) {
+	const auto process = new QProcess();
+	job->process = process;
+	QObject::connect(
+		process,
+		QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+		[=](int code, QProcess::ExitStatus status) {
+			process->deleteLater();
+			if (job->cancelled) {
+				return;
+			}
+			const auto ok = (status == QProcess::NormalExit)
+				&& (code == 0)
+				&& QFileInfo::exists(out + u"/Telegram"_q);
+			if (!ok) {
+				job->fail(u"Arxivni ochib bo'lmadi."_q);
+				return;
+			}
+			WriteReady(job);
+			Apply(job);
+		});
+	QObject::connect(
+		process,
+		&QProcess::errorOccurred,
+		[=](QProcess::ProcessError error) {
+			if (error == QProcess::FailedToStart && !job->cancelled) {
+				process->deleteLater();
+				job->fail(u"Arxivni ochuvchi (tar) ishga tushmadi."_q);
+			}
+		});
+	// The release archive keeps everything inside one top-level folder
+	// (ParadoksGram/Telegram, ParadoksGram/install.sh, ...), but the code
+	// below expects out/Telegram, so that folder level is stripped.
+	// Without this the update was downloaded and verified, then always
+	// failed with "Arxivni ochib bo'lmadi".
+	process->start(u"tar"_q, {
+		u"-xf"_q,
+		job->archive,
+		u"-C"_q,
+		out,
+		u"--strip-components=1"_q,
+		u"--no-same-owner"_q,
+	});
+}
+#endif // !Q_OS_WIN
 
 void Extract(const std::shared_ptr<Job> &job) {
 	const auto out = job->dir + u"/out"_q;
@@ -387,6 +668,10 @@ void Extract(const std::shared_ptr<Job> &job) {
 	QDir().mkpath(out);
 	job->status(QString());
 
+#ifndef Q_OS_WIN
+	ExtractLinux(job, out);
+	return;
+#else // !Q_OS_WIN
 	const auto archive = job->archive;
 	const auto sevenZip = job->source.sevenZip;
 	// 7z archives are opened with the system tar.exe; if that is not
@@ -461,6 +746,7 @@ void Extract(const std::shared_ptr<Job> &job) {
 				.arg(escape(archive), escape(out)),
 		});
 	}
+#endif // !Q_OS_WIN
 }
 
 void Finish(const std::shared_ptr<Job> &job) {
@@ -474,8 +760,13 @@ void Finish(const std::shared_ptr<Job> &job) {
 		job->fail(u"Fayl to'liq yuklanmadi."_q);
 		return;
 	}
-	if (!source.sha256.isEmpty()
-		&& !FileHashMatches(job->archive, source.sha256)) {
+	// Fail closed: without a digest from the release API the archive
+	// cannot be verified, so it is never installed.
+	if (source.sha256.isEmpty()) {
+		job->fail(u"Nazorat summasi yo'q, fayl o'rnatilmadi."_q);
+		return;
+	}
+	if (!FileHashMatches(job->archive, source.sha256)) {
 		job->fail(u"Fayl nazorat summasi mos kelmadi."_q);
 		return;
 	}
@@ -658,8 +949,12 @@ void Download(const std::shared_ptr<Job> &job, const Source &source) {
 	job->dir = UpdateDir();
 	QDir(job->dir).removeRecursively();
 	QDir().mkpath(job->dir);
+#ifdef Q_OS_WIN
 	job->archive = job->dir
 		+ (source.sevenZip ? u"/update.7z"_q : u"/update.zip"_q);
+#else // Q_OS_WIN
+	job->archive = job->dir + u"/update.tar.xz"_q;
+#endif // Q_OS_WIN
 	job->file = std::make_unique<QFile>(job->archive);
 	if (!job->file->open(QIODevice::ReadWrite | QIODevice::Truncate)) {
 		job->fail(u"Vaqtinchalik faylni ochib bo'lmadi."_q);
@@ -678,6 +973,14 @@ void Download(const std::shared_ptr<Job> &job, const Source &source) {
 
 int CurrentBuild() {
 	return PARADOKS_BUILD_NUMBER;
+}
+
+bool BetaChannel() {
+	return IntSetting(u"beta_channel"_q, 0) != 0;
+}
+
+void SetBetaChannel(bool value) {
+	SetIntSetting(u"beta_channel"_q, value ? 1 : 0);
 }
 
 QString CurrentVersion() {
@@ -704,7 +1007,9 @@ rpl::producer<QString> Failures() {
 	return Data().failed.events();
 }
 
-void Start() {
+namespace {
+
+void StartJob(bool silent) {
 	auto &state = Data();
 	if (state.available.build <= 0) {
 		return;
@@ -713,6 +1018,7 @@ void Start() {
 	}
 	const auto job = std::make_shared<Job>();
 	state.job = job;
+	job->silent = silent;
 	job->info = state.available;
 	job->status = [](const QString &) {
 		SetProgress(101);
@@ -721,9 +1027,22 @@ void Start() {
 	job->fail = [=](const QString &text) {
 		raw->finished = true;
 		SetProgress(-1);
+		ReportUpdateProblem(
+			u"yangilanish o'rnatish"_q,
+			u"Build %1: %2"_q.arg(raw->info.build).arg(text));
+		if (raw->silent) {
+			// The button stays, so the user can still update by hand.
+			auto &state = Data();
+			if (state.failedBuild != raw->info.build) {
+				state.failedBuild = raw->info.build;
+				state.failures = 0;
+			}
+			++state.failures;
+			return;
+		}
 		Data().failed.fire_copy(text
-			+ u"\nQo'lda yuklash: github.com/muslihiddinlive/"
-			"ParadoksGram-Windows/releases"_q);
+			+ u"\nQo'lda yuklash: "_q
+			+ QString::fromLatin1(kManualUrl));
 	};
 	job->dir = UpdateDir();
 	if (PreparedReady(job->dir, job->info.build)) {
@@ -736,19 +1055,138 @@ void Start() {
 	Download(job, useSevenZip ? job->info.sevenZip : job->info.zip);
 }
 
-void Check(Fn<void(Result)> done) {
-	if (CurrentBuild() <= 0) {
-		if (done) {
-			done(Result::Latest);
-		}
+void MaybeInstallSilently() {
+	const auto &state = Data();
+	const auto build = state.available.build;
+	if (!AutoInstall()
+		|| build <= 0
+		|| (state.failedBuild == build && state.failures >= kSilentTries)) {
 		return;
 	}
+	StartJob(true);
+}
+
+#ifndef Q_OS_WIN
+struct FeedRelease {
+	QString tag;
+	int build = 0;
+};
+
+[[nodiscard]] FeedRelease NewestFeedRelease(const QString &feed) {
+	static const auto regex = QRegularExpression(
+		u"/releases/tag/((build|beta)-(\\d+))\\b"_q);
+	auto result = FeedRelease();
+	auto matches = regex.globalMatch(feed);
+	while (matches.hasNext()) {
+		const auto match = matches.next();
+		if (match.captured(2) == u"beta"_q && !BetaChannel()) {
+			continue;
+		}
+		const auto build = match.captured(3).toInt();
+		if (build > result.build) {
+			result = { .tag = match.captured(1), .build = build };
+		}
+	}
+	return result;
+}
+
+// Fallback for when api.github.com refuses us. Its anonymous limit is 60
+// requests per hour per IP, which an address shared by many people on one
+// provider burns through quickly. The releases.atom page and the .sha256
+// asset are plain github.com files and are not counted against that limit.
+void CheckViaFeed(const QString &apiProblem, Fn<void(Result)> done) {
+	auto request = MakeRequest(QUrl(QString::fromLatin1(kFeedUrl)));
+	request.setRawHeader("Accept", "*/*");
+	const auto feed = Network()->get(request);
+	QObject::connect(feed, &QNetworkReply::finished, [=] {
+		feed->deleteLater();
+		const auto fail = [=](const QString &feedProblem) {
+			ReportUpdateProblem(
+				u"yangilanish tekshiruvi"_q,
+				apiProblem + u"\n"_q + feedProblem);
+			if (done) {
+				done(Result::Failed);
+			}
+		};
+		if (feed->error() != QNetworkReply::NoError) {
+			fail(u"Feed: "_q + ReplyProblem(feed));
+			return;
+		}
+		const auto release = NewestFeedRelease(
+			QString::fromUtf8(feed->readAll()));
+		if (release.build <= 0) {
+			fail(u"Feed: reliz topilmadi"_q);
+			return;
+		}
+		if (release.build <= std::max(CurrentBuild(), Data().installed)) {
+			ApplyAvailable(Info());
+			if (done) {
+				done(Result::Latest);
+			}
+			return;
+		}
+		const auto asset = QString::fromLatin1(kDownloadPrefix)
+			+ release.tag
+			+ u"/"_q
+			+ QString::fromLatin1(kAssetName);
+		const auto sums = Network()->get(
+			MakeRequest(QUrl(asset + u".sha256"_q), true));
+		QObject::connect(sums, &QNetworkReply::finished, [=] {
+			sums->deleteLater();
+			if (sums->error() != QNetworkReply::NoError) {
+				fail(u"Feed: .sha256 olinmadi: "_q + ReplyProblem(sums));
+				return;
+			}
+			const auto words = QString::fromUtf8(sums->readAll())
+				.trimmed()
+				.split(QRegularExpression(u"\\s+"_q));
+			const auto hash = words.isEmpty()
+				? QString()
+				: words.front().toLower();
+			static const auto hex = QRegularExpression(
+				u"^[0-9a-f]{64}$"_q);
+			if (!hex.match(hash).hasMatch()) {
+				fail(u"Feed: .sha256 formati noto'g'ri"_q);
+				return;
+			}
+			// The size is unknown here (the API is what reports it), so
+			// the download runs as a single stream without a percentage.
+			auto info = Info();
+			info.build = release.build;
+			info.zip = { .url = asset, .sha256 = hash, .size = 0 };
+			ApplyAvailable(info);
+			if (done) {
+				done(Result::Newer);
+			}
+			MaybeInstallSilently();
+		});
+	});
+}
+#endif // !Q_OS_WIN
+
+// "previous" holds what the earlier sources said, so a failure of all of them
+// is reported as one problem.
+void CheckViaApi(const QString &previous, Fn<void(Result)> done) {
 	const auto reply = Network()->get(MakeRequest(QUrl(
 		QString::fromLatin1(kReleasesUrl))));
 	QObject::connect(reply, &QNetworkReply::finished, [=] {
 		reply->deleteLater();
-		const auto ok = (reply->error() == QNetworkReply::NoError)
-			&& Parse(reply->readAll());
+		const auto fetched = (reply->error() == QNetworkReply::NoError);
+		const auto ok = fetched && Parse(reply->readAll());
+		if (!ok) {
+			const auto problem = (previous.isEmpty()
+				? QString()
+				: previous + u"\n"_q)
+				+ (fetched
+					? u"API: javob o'qilmadi"_q
+					: u"API: "_q + ReplyProblem(reply));
+#ifndef Q_OS_WIN
+			CheckViaFeed(problem, done);
+			return;
+#else // !Q_OS_WIN
+			ReportUpdateProblem(u"yangilanish tekshiruvi"_q, problem);
+#endif // !Q_OS_WIN
+		}
 		if (done) {
 			done(!ok
 				? Result::Failed
@@ -756,7 +1194,115 @@ void Check(Fn<void(Result)> done) {
 				? Result::Newer
 				: Result::Latest);
 		}
+		// After "done": a check the user asked for updates right away.
+		if (ok) {
+			MaybeInstallSilently();
+		}
 	});
+}
+
+#ifndef Q_OS_WIN
+// First source on Linux: the project site. Any problem here only logs and
+// moves on to the GitHub API, then to releases.atom.
+void CheckViaSite(Fn<void(Result)> done) {
+	// The site only offers stable builds unless the beta channel is asked for.
+	const auto channel = BetaChannel() ? u"&channel=beta"_q : QString();
+	auto request = MakeRequest(QUrl(
+		QString::fromLatin1(kSiteBase)
+			+ u"/app/latest?platform=linux"_q
+			+ channel));
+	request.setRawHeader("Accept", "application/json");
+	const auto reply = Network()->get(request);
+	QObject::connect(reply, &QNetworkReply::finished, [=] {
+		reply->deleteLater();
+		const auto fallback = [=](const QString &problem) {
+			Debug::Log(u"update: sayt: "_q + problem);
+			CheckViaApi(u"Sayt: "_q + problem, done);
+		};
+		if (reply->error() != QNetworkReply::NoError) {
+			fallback(ReplyProblem(reply));
+			return;
+		}
+		const auto object = QJsonDocument::fromJson(
+			reply->readAll()).object();
+		const auto build = object.value(u"build"_q).toInt();
+		const auto size = object.value(u"size"_q).toVariant().toLongLong();
+		const auto sha256 = object.value(u"sha256"_q).toString().toLower();
+		static const auto hex = QRegularExpression(u"^[0-9a-f]{64}$"_q);
+		if (build <= 0 || size <= 0 || !hex.match(sha256).hasMatch()) {
+			fallback(u"javob noto'g'ri"_q);
+			return;
+		}
+		if (build <= std::max(CurrentBuild(), Data().installed)) {
+			ApplyAvailable(Info());
+			if (done) {
+				done(Result::Latest);
+			}
+			return;
+		}
+		// The URL is built here, never taken from the answer. It pins the
+		// announced build, so a release that lands between the check and the
+		// download cannot make the hash disagree.
+		auto info = Info();
+		info.build = build;
+		info.zip = {
+			.url = QString::fromLatin1(kSiteBase)
+				+ u"/app/download?platform=linux&build=%1"_q.arg(build)
+				+ channel,
+			.sha256 = sha256,
+			.size = size,
+		};
+		ApplyAvailable(info);
+		if (done) {
+			done(Result::Newer);
+		}
+		MaybeInstallSilently();
+	});
+}
+#endif // !Q_OS_WIN
+
+} // namespace
+
+bool AutoInstallSupported() {
+#ifdef Q_OS_WIN
+	return false;
+#else // Q_OS_WIN
+	return CurrentBuild() > 0;
+#endif // Q_OS_WIN
+}
+
+bool AutoInstall() {
+	return AutoInstallSupported()
+		&& (IntSetting(u"auto_update"_q, 0) != 0);
+}
+
+void SetAutoInstall(bool value) {
+	SetIntSetting(u"auto_update"_q, value ? 1 : 0);
+	if (value) {
+		Check(nullptr);
+	}
+}
+
+int InstalledBuild() {
+	return Data().installed;
+}
+
+void Start() {
+	StartJob(false);
+}
+
+void Check(Fn<void(Result)> done) {
+	if (CurrentBuild() <= 0) {
+		if (done) {
+			done(Result::Latest);
+		}
+		return;
+	}
+#ifndef Q_OS_WIN
+	CheckViaSite(std::move(done));
+#else // !Q_OS_WIN
+	CheckViaApi(QString(), std::move(done));
+#endif // !Q_OS_WIN
 }
 
 void ShowBox(not_null<Window::SessionController*> controller) {
@@ -770,6 +1316,7 @@ void CheckOnStart() {
 		return;
 	}
 	state.started = true;
+	(void)ExecutablePath();
 	// Leftovers of an update that was installed successfully.
 	const auto leftover = UpdateDir();
 	const auto readyBuild = ReadyBuild(leftover);
@@ -777,12 +1324,12 @@ void CheckOnStart() {
 		QDir(leftover).removeRecursively();
 	}
 	// The "new version" button at the bottom of the chats list reacts to
-	// the result; check shortly after start and then every few hours.
+	// the result; check shortly after start and then every hour.
 	QTimer::singleShot(15 * 1000, [] {
 		Check(nullptr);
 	});
 	const auto timer = new QTimer();
-	timer->setInterval(4 * 60 * 60 * 1000);
+	timer->setInterval(60 * 60 * 1000);
 	QObject::connect(timer, &QTimer::timeout, [] {
 		Check(nullptr);
 	});

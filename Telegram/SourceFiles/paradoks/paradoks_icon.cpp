@@ -10,6 +10,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "paradoks/paradoks_config.h"
 #include "core/application.h"
 #include "lang/lang_keys.h"
+#include "mainwindow.h"
+#include "window/window_controller.h"
 #include "settings.h"
 #include "tray.h"
 #include "ui/layers/generic_box.h"
@@ -27,6 +29,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QDir>
 #include <QtCore/QDirIterator>
 #include <QtCore/QFile>
+#include <QtCore/QProcess>
 #include <QtCore/QStandardPaths>
 #include <QtGui/QImage>
 #include <QtGui/QMouseEvent>
@@ -241,7 +244,23 @@ void UpdateShortcuts(int variant) {
 
 #else // Q_OS_WIN
 
+// Linux has no shortcut files to retarget; the equivalent persistent icon
+// is the one installed to the icon theme and referenced by Icon= in
+// paradoksgram.desktop (shown in the app menu/taskbar/dock even while the
+// app isn't running). Overwrite it with the chosen variant and refresh
+// the icon cache so the app menu picks it up without a logout.
 void UpdateShortcuts(int variant) {
+	const auto home = QDir::homePath();
+	const auto dir = home + u"/.local/share/icons/hicolor/256x256/apps"_q;
+	QDir().mkpath(dir);
+	const auto image = QImage(ResourcePath(variant, false));
+	if (image.isNull()) {
+		return;
+	}
+	image.save(dir + u"/paradoksgram.png"_q, "PNG");
+	QProcess::execute(
+		u"touch"_q,
+		{ home + u"/.local/share/icons/hicolor"_q });
 }
 
 #endif // Q_OS_WIN
@@ -262,6 +281,9 @@ QString ResourcePath(int variant, bool noMargin) {
 void Apply(int variant) {
 	SetAppIconVariant(std::clamp(variant, 0, kVariants - 1));
 	Core::App().refreshApplicationIcon();
+	Core::App().enumerateWindows([](not_null<Window::Controller*> window) {
+		static_cast<Window::MainWindow&>(*window->widget()).updateWindowIcon();
+	});
 	Core::App().tray().updateIconCounters();
 	UpdateShortcuts(Current());
 }

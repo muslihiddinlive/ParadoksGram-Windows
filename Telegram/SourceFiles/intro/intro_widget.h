@@ -23,6 +23,7 @@ class IconButton;
 class RoundButton;
 class LinkButton;
 class FlatLabel;
+class Checkbox;
 template <typename Widget>
 class FadeWrap;
 } // namespace Ui
@@ -210,6 +211,11 @@ private:
 	object_ptr<Ui::FadeWrap<Ui::LinkButton>> _changeLanguage = { nullptr };
 	object_ptr<Ui::FadeWrap<Ui::RoundButton>> _resetAccount = { nullptr };
 	object_ptr<Ui::FadeWrap<Ui::FlatLabel>> _terms = { nullptr };
+
+	// Bottom of the sign-in window: "I agree to the ParadoksGram policy"
+	// (ticked by default, never blocks signing in) and its details page.
+	object_ptr<Ui::Checkbox> _agree = { nullptr };
+	object_ptr<Ui::LinkButton> _agreeDetails = { nullptr };
 
 	std::unique_ptr<Window::ConnectionState> _connecting;
 

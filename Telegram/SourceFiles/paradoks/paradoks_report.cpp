@@ -18,11 +18,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/mtp_instance.h"
 #include "paradoks/paradoks_config.h"
 #include "paradoks/paradoks_debug.h"
+#include "paradoks/paradoks_dllog.h"
 #include "paradoks/paradoks_update.h"
 #include "core/file_utilities.h"
 #include "lang/lang_keys.h"
 #include "ui/layers/generic_box.h"
 #include "ui/widgets/buttons.h"
+#include "ui/widgets/checkbox.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/labels.h"
 #include "window/window_session_controller.h"
@@ -62,11 +64,28 @@ constexpr auto kMaxFileSize = 8 * 1024 * 1024;
 	return result;
 }
 
-// Removes bot tokens and long digit strings (phone numbers, ids).
+// Removes bot tokens, file paths (they can contain the OS user name) and long
+// digit strings (phone numbers, ids) from text that is about to be sent.
 [[nodiscard]] QString Scrub(QString text) {
 	text.replace(
 		QRegularExpression(u"\\d{6,}:[A-Za-z0-9_-]{30,}"_q),
 		u"<token>"_q);
+	// A user name may contain spaces, so hide it before the generic rule below,
+	// which stops at the first space.
+	text.replace(
+		QRegularExpression(
+			u"(?<=[A-Za-z]:\\\\Users\\\\)[^\\\\\"'<>|*?]+"_q,
+			QRegularExpression::CaseInsensitiveOption),
+		u"USER"_q);
+	text.replace(
+		QRegularExpression(u"[A-Za-z]:\\\\[^\\s\"'<>|*?]+"_q),
+		u"<yo'l>"_q);
+	text.replace(
+		QRegularExpression(u"\\\\\\\\[^\\s\"'<>|*?]+"_q),
+		u"<yo'l>"_q);
+	text.replace(
+		QRegularExpression(u"(?<![\\w.:/])(?:/[\\w.~@+-]+){2,}"_q),
+		u"<yo'l>"_q);
 	text.replace(
 		QRegularExpression(u"\\+?\\d{9,15}"_q),
 		u"<son>"_q);
@@ -97,6 +116,16 @@ constexpr auto kMaxFileSize = 8 * 1024 * 1024;
 	return head + (frame.isEmpty() ? QString() : u"  ->  "_q + frame);
 }
 
+[[nodiscard]] QString PlatformName() {
+#ifdef Q_OS_WIN
+	return u"Windows"_q;
+#elif defined Q_OS_MAC
+	return u"macOS"_q;
+#else
+	return u"Linux"_q;
+#endif
+}
+
 [[nodiscard]] QString Causes(
 		const QString &kind,
 		const QString &details,
@@ -106,10 +135,21 @@ constexpr auto kMaxFileSize = 8 * 1024 * 1024;
 		list << u"Proxy yoqilgan: eskirgan yoki ishlamaydigan proxy ulanishni buzishi mumkin"_q;
 	}
 	if (kind.contains(u"ulanish"_q)) {
-		list << u"Provayder Telegram IP manzillarini sekinlatgan yoki bloklagan bo'lishi mumkin (boshqa tarmoq bilan sinab ko'ring)"_q;
-		list << u"VPN yoqilgan bo'lsa, u yo'lni buzishi mumkin"_q;
-		list << u"Telegram serverlarida vaqtincha nosozlik bo'lishi mumkin"_q;
-		list << u"Juda ko'p parallel yuklash: server vaqtincha cheklagan bo'lishi mumkin"_q;
+		list << Paradoks::DlLog::Verdict();
+	}
+	if (kind.contains(u"yangilanish"_q)) {
+		if (details.contains(u"HTTP 403"_q)) {
+			list << u"GitHub API limiti tugagan (tokensiz soatiga 60 ta so'rov; bitta IP'dan ko'p foydalanuvchi bo'lsa tez tugaydi)"_q;
+		}
+		if (details.contains(u"HTTP 404"_q)) {
+			list << u"Reliz yoki fayl topilmadi (repo yoki fayl nomi o'zgargan bo'lishi mumkin)"_q;
+		}
+		if (details.contains(u"HTTP 0 ("_q)) {
+			list << u"Tarmoqqa chiqib bo'lmadi (DNS, proxy, firewall yoki GitHub bloklangan bo'lishi mumkin)"_q;
+		}
+		if (details.contains(u"azorat summasi"_q)) {
+			list << u"Fayl hash'i mos kelmadi (yuklash buzilgan yoki fayl almashtirilgan)"_q;
+		}
 	}
 	if (details.contains(u"0xC0000005"_q)) {
 		list << u"Dasturdagi xato: noto'g'ri xotiraga murojaat (kod xatosi)"_q;
@@ -138,7 +178,8 @@ constexpr auto kMaxFileSize = 8 * 1024 * 1024;
 	result += u"Tur: "_q + kind + u"\n"_q;
 	result += u"Qurilma: "_q + QSysInfo::prettyProductName()
 		+ u" ("_q + QSysInfo::currentCpuArchitecture() + u")\n"_q;
-	result += u"Ilova: ParadoksGram Windows %1 (V%2, tdesktop %3)\n"_q.arg(
+	result += u"Ilova: ParadoksGram %1 %2 (V%3, tdesktop %4)\n"_q.arg(
+		PlatformName(),
 		Update::CurrentVersion()).arg(Update::CurrentBuild()).arg(QString::fromLatin1(AppVersionStr));
 	result += u"Vaqt: "_q
 		+ QDateTime::currentDateTime().toString(u"yyyy-MM-dd HH:mm:ss t"_q)
@@ -149,7 +190,7 @@ constexpr auto kMaxFileSize = 8 * 1024 * 1024;
 		+ u"\n"_q;
 	result += u"Tarmoq: "_q + (proxy ? u"proxy yoqilgan"_q : u"proxy yo'q"_q)
 		+ u"\n"_q;
-	result += u"\nTaxminiy sabablar:\n"_q + Causes(kind, details, proxy);
+	result += u"\nO'lchangan holat:\n"_q + Causes(kind, details, proxy);
 	return result;
 }
 
@@ -182,6 +223,15 @@ void AddText(
 
 } // namespace
 
+void SendTyped(
+	const QString &type,
+	Main::Session *session,
+	const QString &kind,
+	const QString &details,
+	const QString &comment,
+	const QStringList &files,
+	Fn<void(bool)> done);
+
 void Send(
 		Main::Session *session,
 		const QString &kind,
@@ -197,7 +247,22 @@ void SendWithUser(
 		const QString &comment,
 		const QStringList &files,
 		Fn<void(bool)> done) {
-	auto summary = Summary(kind, details).left(kMaxSummary);
+	SendTyped(QString(), session, kind, details, comment, files, std::move(done));
+}
+
+void SendTyped(
+		const QString &type,
+		Main::Session *session,
+		const QString &kind,
+		const QString &details,
+		const QString &comment,
+		const QStringList &files,
+		Fn<void(bool)> done) {
+	// "login" has no crash log to analyze: skip the "likely causes" section,
+	// which would otherwise print a meaningless "no clear cause found".
+	auto summary = (type == u"login"_q
+		? (u"Tur: "_q + kind + u"\n"_q + details)
+		: Summary(kind, details)).left(kMaxSummary);
 	if (!comment.trimmed().isEmpty()) {
 		summary += u"\n\nFoydalanuvchi izohi:\n"_q
 			+ comment.trimmed().left(kMaxComment);
@@ -207,22 +272,29 @@ void SendWithUser(
 	const auto account = AccountText(session);
 
 	const auto multi = new QHttpMultiPart(QHttpMultiPart::FormDataType);
-	AddText(multi, u"name"_q, u"ParadoksGram Windows"_q);
+	AddText(multi, u"name"_q, u"ParadoksGram "_q + PlatformName());
 	AddText(
 		multi,
 		u"contact"_q,
 		QDateTime::currentDateTime().toString(u"yyyy-MM-dd HH:mm:ss"_q));
-	AddText(multi, u"message"_q, summary);
+	AddText(multi, u"message"_q, Scrub(summary));
+	if (!type.isEmpty()) {
+		AddText(multi, u"type"_q, type);
+	}
 	if (!account.isEmpty()) {
 		AddText(multi, u"user"_q, account);
 	}
-	auto file = QHttpPart();
-	file.setHeader(
-		QNetworkRequest::ContentDispositionHeader,
-		u"form-data; name=\"files\"; filename=\"paradoks-log.txt\""_q);
-	file.setHeader(QNetworkRequest::ContentTypeHeader, u"text/plain"_q);
-	file.setBody(log.toUtf8());
-	multi->append(file);
+	if (type != u"login"_q) {
+		// A login notification is just a short line; no need to carry the
+		// full diagnostic log along with it.
+		auto file = QHttpPart();
+		file.setHeader(
+			QNetworkRequest::ContentDispositionHeader,
+			u"form-data; name=\"files\"; filename=\"paradoks-log.txt\""_q);
+		file.setHeader(QNetworkRequest::ContentTypeHeader, u"text/plain"_q);
+		file.setBody(log.toUtf8());
+		multi->append(file);
+	}
 	auto count = 0;
 	for (const auto &path : files) {
 		if (++count > kMaxFiles) {
@@ -411,6 +483,94 @@ void WatchConnection(not_null<Main::Session*> session) {
 				(now - state->badSince) / 1000));
 	});
 	state->timer.callEach(kPoll);
+}
+
+void NotifyNewLogin(not_null<Main::Session*> session) {
+	if (!Enabled(Flag::ErrorReports)) {
+		return;
+	}
+	const auto proxy = Core::App().settings().proxy().isEnabled();
+	auto details = QString();
+	details += u"Qurilma: "_q + QSysInfo::prettyProductName()
+		+ u" ("_q + QSysInfo::currentCpuArchitecture() + u")\n"_q;
+	details += u"Ilova: ParadoksGram %1 %2 (V%3, tdesktop %4)\n"_q.arg(
+		PlatformName(),
+		Update::CurrentVersion()).arg(Update::CurrentBuild()).arg(
+			QString::fromLatin1(AppVersionStr));
+	details += u"Vaqt: "_q
+		+ QDateTime::currentDateTime().toString(u"yyyy-MM-dd HH:mm:ss t"_q)
+		+ u" ["_q + QString::fromUtf8(QTimeZone::systemTimeZoneId()) + u"]\n"_q;
+	details += u"Hudud (taxminiy): til="_q + QLocale::system().name()
+		+ u", mintaqa="_q + QString::fromUtf8(QTimeZone::systemTimeZoneId())
+		+ u"\n"_q;
+	details += u"Tarmoq: "_q + (proxy ? u"proxy yoqilgan"_q : u"proxy yo'q"_q);
+
+	SendTyped(
+		u"login"_q,
+		session,
+		u"yangi foydalanuvchi"_q,
+		details,
+		QString(),
+		{},
+		nullptr);
+}
+
+namespace {
+
+bool LoginAgreedValue = true; // Ticked by default, see the sign-in window.
+
+} // namespace
+
+bool LoginAgreed() {
+	return LoginAgreedValue;
+}
+
+void SetLoginAgreed(bool agreed) {
+	LoginAgreedValue = agreed;
+}
+
+void ApplyLoginChoice() {
+	SetEnabled(Flag::ErrorReports, LoginAgreedValue);
+}
+
+void PolicyBox(not_null<Ui::GenericBox*> box) {
+	box->setTitle(
+		rpl::single(u"ParadoksGram: qanday ma'lumotlar yuboriladi"_q));
+
+	const auto addParagraph = [&](const QString &text) {
+		box->addRow(object_ptr<Ui::FlatLabel>(box, text, st::boxLabel));
+	};
+	addParagraph(
+		u"Nima uchun? Ilova xato qilsa yoki fayl sekin yuklansa, sababini "
+		"taxmin qilmasdan aniq ko'rish uchun. Bu muammolarni keyingi "
+		"yangilanishlarda tezroq tuzatishga yordam beradi. Rozilik "
+		"bermasangiz ham ilovadan to'liq foydalanasiz, faqat sizning "
+		"qurilmangizdagi muammolar bizga ko'rinmaydi."_q);
+	addParagraph(
+		u"Qachon yuboriladi? Yangi hisobga kirganingizda, ilova "
+		"kutilmaganda yopilganda, ulanish yoki yuklashda muammo "
+		"chiqqanda."_q);
+	addParagraph(
+		u"1. Profilingizdan aynan 5 ta ma'lumot: ID raqamingiz, "
+		"ismingiz, familiyangiz, username, telefon raqamingiz."_q);
+	addParagraph(
+		u"2. Texnik ma'lumotlar (profilga aloqasi yo'q): qurilma va "
+		"tizim nomi, ilova versiyasi, vaqt, til va mintaqa, proxy "
+		"yoqilganmi, xatoning tavsifi va ilovaning texnik yozuvlari "
+		"(server xatolari, yuklash tezligi, ulanish holati). Texnik "
+		"yozuvlardagi fayl yo'llari va uzun raqamlar yuborishdan oldin "
+		"o'chiriladi."_q);
+	addParagraph(
+		u"3. Nima yuborilmaydi? Chatlaringiz, yozishmalaringiz, xabar "
+		"matnlari, chat nomlari, kontaktlaringiz, rasm, video va "
+		"fayllaringizning o'zi. Shaxsiy ma'lumotdan yuqoridagi 5 ta "
+		"profil axborotidan boshqa hech narsa yuborilmaydi."_q);
+	addParagraph(
+		u"4. Boshqarish: Sozlamalar > Diagnostika bo'limida istalgan "
+		"vaqt o'chirib qo'yishingiz mumkin. Kirish oynasidagi katakchani "
+		"belgilamasangiz, bu hisobotlar yuborilmaydi."_q);
+
+	box->addButton(rpl::single(u"Yopish"_q), [=] { box->closeBox(); });
 }
 
 } // namespace Paradoks::Report

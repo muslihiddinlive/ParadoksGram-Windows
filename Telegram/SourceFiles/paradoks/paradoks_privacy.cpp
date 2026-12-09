@@ -9,7 +9,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "paradoks/paradoks_clone.h"
 #include "paradoks/paradoks_config.h"
-#include "paradoks/paradoks_ghost.h"
 #include "paradoks/paradoks_pin.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
@@ -688,16 +687,6 @@ void AddChatActions(
 			u"Chatni klon qilish"_q,
 			[=] { Clone::Start(controller, peer); },
 			&st::menuIconForward);
-	}
-	if (Enabled(Flag::GhostRead)) {
-		add(
-			u"O'qilgan deb belgilash (serverga)"_q,
-			[=] {
-				Ghost::MarkReadNow(
-					controller->session().data().history(peer));
-				controller->showToast(u"O'qildi belgisi yuborildi"_q);
-			},
-			&st::menuIconMarkRead);
 	}
 }
 

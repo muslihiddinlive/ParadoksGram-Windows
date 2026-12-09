@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "paradoks/paradoks_config.h"
+#include "paradoks/paradoks_dllog.h"
 #include "storage/download_manager_mtproto.h"
 
 #include "mtproto/facade.h"
@@ -265,6 +266,7 @@ void DownloadManagerMtproto::requestSucceeded(
 		).arg(duration
 		).arg(parts
 		).arg(overloaded ? " (overloaded)" : ""));
+	Paradoks::DlLog::Ok(dcId, index, int(duration), parts, overloaded);
 	if (overloaded) {
 		return;
 	}
@@ -313,6 +315,7 @@ void DownloadManagerMtproto::requestSucceeded(
 		).arg(dcId
 		).arg(dc.sessions.size() - 1
 		).arg(dc.sessions.size()));
+	Paradoks::DlLog::SessionAdded(dcId, int(dc.sessions.size()));
 }
 
 int DownloadManagerMtproto::chooseSessionIndex(MTP::DcId dcId) const {
@@ -336,6 +339,7 @@ void DownloadManagerMtproto::sessionTimedOut(MTP::DcId dcId, int index) {
 		return;
 	}
 	DEBUG_LOG(("Download (%1,%2) session timed-out.").arg(dcId).arg(index));
+	Paradoks::DlLog::SessionTimeout(dcId, index, int(dc.sessions.size()));
 	for (auto &session : dc.sessions) {
 		session.successes = 0;
 	}
@@ -357,6 +361,7 @@ void DownloadManagerMtproto::removeSession(MTP::DcId dcId) {
 		).arg(dcId
 		).arg(index
 		).arg(index));
+	Paradoks::DlLog::SessionRemoved(dcId, index);
 	auto &queue = _queues[dcId];
 	if (dc.sessionRemoveIndex == index) {
 		dc.sessionRemoveTimes = std::min(
@@ -975,10 +980,12 @@ bool DownloadMtprotoTask::normalPartFailed(
 		const MTP::Error &error,
 		mtpRequestId requestId) {
 	if (MTP::IsDefaultHandledError(error)) {
+		Paradoks::DlLog::Error(int(dcId()), error.code(), error.type());
 		return false;
 	}
 	if (error.code() == 400
 		&& error.type().startsWith(u"FILE_REFERENCE_"_q)) {
+		Paradoks::DlLog::Error(int(dcId()), error.code(), error.type());
 		api().refreshFileReference(
 			_origin,
 			this,
@@ -992,6 +999,7 @@ bool DownloadMtprotoTask::normalPartFailed(
 bool DownloadMtprotoTask::partFailed(
 		const MTP::Error &error,
 		mtpRequestId requestId) {
+	Paradoks::DlLog::Error(int(dcId()), error.code(), error.type());
 	if (MTP::IsDefaultHandledError(error)) {
 		return false;
 	}
@@ -1002,6 +1010,7 @@ bool DownloadMtprotoTask::partFailed(
 bool DownloadMtprotoTask::cdnPartFailed(
 		const MTP::Error &error,
 		mtpRequestId requestId) {
+	Paradoks::DlLog::Error(int(dcId()), error.code(), error.type());
 	if (MTP::IsDefaultHandledError(error)) {
 		return false;
 	}

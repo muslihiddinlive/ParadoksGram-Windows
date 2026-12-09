@@ -19,6 +19,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_domain.h"
 #include "main/main_session.h"
 #include "main/main_session_settings.h"
+#include "paradoks/paradoks_report.h"
 #include "boxes/abstract_box.h"
 #include "core/application.h"
 #include "core/core_settings.h"
@@ -315,6 +316,9 @@ void Step::finish(const MTPUser &user, QImage &&photo) {
 		}
 	}
 
+	// The checkbox at the bottom of the sign-in window decides whether reports
+	// are sent; signing in is never blocked by it.
+	Paradoks::Report::ApplyLoginChoice();
 	api().request(MTPmessages_GetDialogFilters(
 	)).done([=](const MTPmessages_DialogFilters &result) {
 		const auto &d = result.data();
@@ -352,6 +356,7 @@ void Step::createSession(
 	account->local().enforceModernStorageIdBots();
 	account->local().writeMtpData();
 	auto &session = account->session();
+	Paradoks::Report::NotifyNewLogin(&session);
 	session.data().chatsFilters().setPreloaded(filters, tagsEnabled);
 	if (hasFilters) {
 		session.saveSettingsDelayed();

@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/window_peer_menu.h"
 
 #include "base/call_delayed.h"
+#include "paradoks/paradoks_ghost.h"
 #include "paradoks/paradoks_privacy.h"
 #include "menu/menu_check_item.h"
 #include "menu/menu_mark_as_read.h"
@@ -731,6 +732,13 @@ void Filler::addToggleUnreadMark() {
 				MarkAsReadMenu::MarkAsReadChatList(info->chatsList());
 			} else {
 				MarkAsReadMenu::MarkAsReadThread(thread);
+				if (history && Paradoks::Ghost::Read()) {
+					// Ghost mode hides ordinary/automatic reading from the
+					// other side, but this is an explicit choice the person
+					// just made themselves -- unlike passive reading, it
+					// should actually reach them.
+					Paradoks::Ghost::MarkReadNow(history);
+				}
 			}
 		} else if (const auto sublist = thread->asSublist()) {
 			peer->owner().histories().changeSublistUnreadMark(sublist, true);

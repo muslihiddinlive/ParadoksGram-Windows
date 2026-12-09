@@ -8,6 +8,35 @@ Versiya formati Telegram kabi: `MAJOR.MINOR.PATCH`, qavs ichida build raqami (ma
 
 Versiya raqami `VERSION` faylida turadi. Har versiya uchun foydalanuvchiga ko'rinadigan matn `changelog/<versiya>.md` fayliga yoziladi: CI shuni reliz matniga qo'yadi. Commit xabari reliz matniga tushmaydi.
 
+## 1.53.0 (8-dekabr)
+ParadoksGram sozlamalari bo'limlarga bo'lindi (Umumiy, Ghost mode, Ko'rinish, Yuklash, Maxfiylik, Saqlash, Dasturchilar), qidiruv "Barcha sozlamalar" sahifasida
+
+## 1.50.1 (5-dekabr)
+Sozlamalarda qiymatlar qatorning o'ng tomonida ko'rinadi (rasmiy Telegram kabi), uzun sarlavhalar qisqartirildi
+
+## 1.50.0 (4-dekabr)
+ParadoksGram sozlamalari rasmiy Telegram uslubida: alohida oyna o'rniga Sozlamalar oynasidagi sahifa
+
+## 1.49.0 (3-dekabr)
+Rozilik ixtiyoriy: kirish oynasi pastida katakcha va "Tafsilotlar", hisobotdan fayl yo'llari tozalanadi
+
+## 1.48.0 (3-dekabr)
+Yuklash diagnostikasi
+Yuklash xatolari, timeoutlar va sessiyalar qayd etiladi; ulanish hisoboti taxmin o'rniga o'lchangan natijani ko'rsatadi
+
+## 1.47.0 (30-noyabr)
+Linux uchun ham avtomatik yangilanish
+
+## 1.46.1 (30-noyabr)
+Linux: boshqa Telegram oynasi ochilib qolish xatosi tuzatildi
+
+## 1.46.0 (29-noyabr)
+Login paytida rozilik oynasi
+
+## 1.45.0 (28-noyabr)
+Beta kanali
+Sozlamalarda "Beta versiyalarini sinash" tugmasi: yoqsangiz sinov build'lari ham keladi, o'chiq bo'lsa faqat barqarorlari
+
 ## 1.44.1 (11-noyabr)
 Musiqiy ijodxona: eksport Saved Messages'ga ham tushadi
 Tayyorlangan WAV endi Saved Messages'ga ham yuboriladi

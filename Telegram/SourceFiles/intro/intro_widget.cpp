@@ -30,10 +30,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/text/format_values.h" // Ui::FormatPhone
 #include "ui/text/text_utilities.h"
 #include "ui/widgets/buttons.h"
+#include "ui/widgets/checkbox.h"
 #include "ui/widgets/labels.h"
 #include "ui/wrap/fade_wrap.h"
 #include "ui/ui_utility.h"
 #include "boxes/abstract_box.h"
+#include "paradoks/paradoks_report.h"
 #include "core/update_checker.h"
 #include "core/application.h"
 #include "mtproto/mtproto_dc_options.h"
@@ -47,6 +49,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_layers.h"
 #include "styles/style_intro.h"
 #include "base/qt/qt_common_adapters.h"
+
+#include <algorithm>
 
 namespace Intro {
 namespace {
@@ -97,6 +101,20 @@ Widget::Widget(
 		account,
 		rpl::single(true))) {
 	_settings->entity()->setTextTransform(Ui::RoundButtonTextTransform::ToUpper);
+
+	_agree.create(
+		this,
+		u"Men ParadoksGram siyosatiga rozilik bildiraman"_q,
+		Paradoks::Report::LoginAgreed());
+	_agree->checkedChanges(
+	) | rpl::on_next([=](bool checked) {
+		Paradoks::Report::SetLoginAgreed(checked);
+	}, _agree->lifetime());
+	_agreeDetails.create(this, u"Tafsilotlar"_q);
+	_agreeDetails->setClickedCallback([=] {
+		Ui::show(Box(Paradoks::Report::PolicyBox));
+	});
+
 	controller->setDefaultFloatPlayerDelegate(floatPlayerDelegate());
 
 	getData()->country = ComputeNewAccountCountry();
@@ -869,6 +887,25 @@ void Widget::updateControlsGeometry() {
 		_terms->moveToLeft(
 			(width() - _terms->width()) / 2,
 			height() - st::introTermsBottom - _terms->height());
+	}
+	if (_agree && _agreeDetails) {
+		// The consent row sits at the very bottom, above the terms or the
+		// "reset account" button when one of them is shown.
+		const auto gap = st::introSettingsSkip;
+		auto bottom = height() - st::introTermsBottom;
+		if (_terms) {
+			bottom -= _terms->height() + gap;
+		} else if (_resetAccount) {
+			bottom -= _resetAccount->height() + gap;
+		}
+		_agree->resizeToNaturalWidth(
+			std::max(width() - _agreeDetails->width() - gap * 3, 0));
+		const auto total = _agree->width() + gap + _agreeDetails->width();
+		const auto left = std::max((width() - total) / 2, gap);
+		_agree->moveToLeft(left, bottom - _agree->height());
+		_agreeDetails->moveToLeft(
+			left + _agree->width() + gap,
+			_agree->y() + (_agree->height() - _agreeDetails->height()) / 2);
 	}
 }
 

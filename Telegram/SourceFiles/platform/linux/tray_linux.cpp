@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/qt_signal_producer.h"
 #include "base/platform/linux/base_linux_dbus_utilities.h"
 #include "core/application.h"
+#include "paradoks/paradoks_icon.h"
 #include "core/sandbox.h"
 #include "core/version.h"
 #include "platform/platform_specific.h"
@@ -56,6 +57,7 @@ private:
 		bool monochrome = false;
 		int32 counter = 0;
 		bool muted = false;
+		int variant = 0; // ParadoksGram icon picker.
 	};
 
 	[[nodiscard]] QIcon systemIcon() const;
@@ -87,15 +89,11 @@ QIcon IconGraphic::systemIcon() const {
 		return _current.systemIcon;
 	}
 
-	const auto candidates = {
-		_new.monochrome ? PanelIconName(_new.counter, _new.muted) : QString(),
-		ApplicationIconName(),
-	};
-
-	for (const auto &candidate : candidates) {
-		if (candidate.isEmpty()) {
-			continue;
-		}
+	// ParadoksGram: only a monochrome panel icon comes from the theme. The
+	// coloured one is painted from Window::Logo(), which follows the icon
+	// picker at once (the theme file is cached until a restart).
+	if (_new.monochrome) {
+		const auto candidate = PanelIconName(_new.counter, _new.muted);
 		const auto icon = QIcon::fromTheme(candidate, QIcon());
 		if (icon.name() == candidate) {
 			return icon;
@@ -126,11 +124,13 @@ void IconGraphic::updateState() {
 	_new.monochrome = Core::App().settings().trayIconMonochrome();
 	_new.counter = Core::App().unreadBadge();
 	_new.muted = Core::App().unreadBadgeMuted();
+	_new.variant = Paradoks::AppIcon::Current();
 	_new.systemIcon = systemIcon();
 }
 
 bool IconGraphic::isRefreshNeeded() const {
 	return _trayIcon.isNull()
+		|| _new.variant != _current.variant
 		|| _new.iconThemeName != _current.iconThemeName
 		|| _new.systemIcon.name() != _current.systemIcon.name()
 		|| (isCounterNeeded(_new)
@@ -160,6 +160,7 @@ QIcon IconGraphic::trayIcon() {
 		const auto desiredSize = QSize(iconSize, iconSize);
 
 		if (currentImageBack.isNull()
+			|| _new.variant != _current.variant
 			|| _new.iconThemeName != _current.iconThemeName
 			|| _new.systemIcon.name() != _current.systemIcon.name()) {
 			currentImageBack = {};

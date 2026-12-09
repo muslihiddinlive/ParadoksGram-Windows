@@ -48,4 +48,24 @@ void ComposeBox(
 // Sends a report by itself when the app stays on "Connecting..." too long.
 void WatchConnection(not_null<Main::Session*> session);
 
+// Tells the developer's bot that a Telegram account just finished signing
+// in on this client (fresh intro flow, not a session restored from disk).
+// Gated by the same Flag::ErrorReports toggle and account-data disclosure
+// as crash reports; the caller does not need to check the flag itself.
+void NotifyNewLogin(not_null<Main::Session*> session);
+
+// The choice made with the checkbox at the bottom of the sign-in window.
+// It is ticked by default and never blocks signing in: the person can untick
+// it, and then no reports are sent. Applied when a sign-in succeeds.
+[[nodiscard]] bool LoginAgreed();
+void SetLoginAgreed(bool agreed);
+
+// Turns Flag::ErrorReports on or off according to the sign-in checkbox. It
+// stays changeable later from Settings > Diagnostika.
+void ApplyLoginChoice();
+
+// The separate details page opened by "Tafsilotlar" next to the checkbox:
+// exactly what is sent, what is not, why, and how to turn it off.
+void PolicyBox(not_null<Ui::GenericBox*> box);
+
 } // namespace Paradoks::Report

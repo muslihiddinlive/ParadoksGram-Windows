@@ -26,13 +26,33 @@ enum class Result {
 // Readable version from the VERSION file, like "1.7.0".
 [[nodiscard]] QString CurrentVersion();
 
+// Beta channel: besides "build-N" releases also take "beta-N" ones (CI
+// publishes them from non-dev branches). Off by default, saved in
+// paradoks.ini as beta_channel.
+[[nodiscard]] bool BetaChannel();
+void SetBetaChannel(bool value);
+
 // Newer build found by the last check, or 0.
 [[nodiscard]] int AvailableBuild();
 
 // Newer build number as a stream (0 while there is none).
 [[nodiscard]] rpl::producer<int> AvailableValue();
 
-// Background update progress: -1 idle, 0..100 downloading, 101 installing.
+// Progress value once a silent install is done and waits for a restart.
+constexpr auto kProgressRestart = 102;
+
+// Silent installation of new builds (Linux only): the binary is replaced
+// in the background and takes effect on the next launch. Off by default,
+// saved in paradoks.ini as auto_update.
+[[nodiscard]] bool AutoInstallSupported();
+[[nodiscard]] bool AutoInstall();
+void SetAutoInstall(bool value);
+
+// Build installed silently in this session, waiting for a restart, or 0.
+[[nodiscard]] int InstalledBuild();
+
+// Background update progress: -1 idle, 0..100 downloading, 101 installing,
+// kProgressRestart installed and waiting for a restart.
 [[nodiscard]] int Progress();
 [[nodiscard]] rpl::producer<int> ProgressValue();
 

@@ -241,14 +241,9 @@ QIcon CreateIcon(Main::Session *session, bool returnNullIfDefault) {
 		return officialIcon;
 	}
 
-	const auto iconFromTheme = QIcon::fromTheme(
-		Platform::ApplicationIconName(),
-		officialIcon);
-
-	if (!Platform::IsX11()) {
-		return iconFromTheme;
-	}
-
+	// ParadoksGram: paint the picked logo itself. The theme file
+	// (paradoksgram.png) is cached by Qt, so a new choice in the icon
+	// picker only showed up after a restart.
 	QIcon result;
 
 	static const auto iconSizes = {
@@ -261,26 +256,12 @@ QIcon CreateIcon(Main::Session *session, bool returnNullIfDefault) {
 		256,
 	};
 
-	// Qt's standard QIconLoaderEngine sets availableSizes
-	// to XDG directories sizes, since svg icons are scalable,
-	// they could be only in one XDG folder (like 48x48)
-	// and Qt will set only a 48px icon to the window
-	// even though the icon could be scaled to other sizes.
-	// Thus, scale it manually to the most widespread sizes.
 	for (const auto iconSize : iconSizes) {
-		// We can't use QIcon::actualSize here
-		// since it works incorrectly with svg icon themes
-		const auto iconPixmap = iconFromTheme.pixmap(iconSize);
-
-		const auto iconPixmapSize = iconPixmap.size()
-			/ iconPixmap.devicePixelRatio();
-
-		// Not a svg icon, don't scale it
-		if (iconPixmapSize.width() != iconSize) {
-			return iconFromTheme;
-		}
-
-		result.addPixmap(iconPixmap);
+		result.addPixmap(Ui::PixmapFromImage(Logo().scaled(
+			iconSize,
+			iconSize,
+			Qt::IgnoreAspectRatio,
+			Qt::SmoothTransformation)));
 	}
 
 	return result;
@@ -845,8 +826,7 @@ void MainWindow::firstShow() {
 		show();
 		return;
 	}
-	const auto position = initialPosition();
-	const auto geometry = countInitialGeometry(position);
+	const auto geometry = countInitialGeometry(initialPosition());
 	DEBUG_LOG(("Window Pos: Setting first %1, %2, %3, %4"
 		).arg(geometry.x()
 		).arg(geometry.y()
@@ -854,23 +834,6 @@ void MainWindow::firstShow() {
 		).arg(geometry.height()));
 	setGeometry(geometry);
 	show();
-
-	InvokeQueued(this, [=] {
-		const auto counted = countInitialGeometry(position);
-		if (counted != geometry) {
-			DEBUG_LOG(("Window Pos: Correcting first %1, %2, %3, %4 "
-				"to %5, %6, %7, %8"
-				).arg(geometry.x()
-				).arg(geometry.y()
-				).arg(geometry.width()
-				).arg(geometry.height()
-				).arg(counted.x()
-				).arg(counted.y()
-				).arg(counted.width()
-				).arg(counted.height()));
-			setGeometry(counted);
-		}
-	});
 }
 
 void MainWindow::positionUpdated() {

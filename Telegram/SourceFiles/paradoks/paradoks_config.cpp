@@ -45,15 +45,12 @@ constexpr auto kFlags = std::array<FlagInfo, kCount>{ {
 	{ "keep_deleted", true },
 	{ "keep_deleted_media", true },
 	{ "track_edits", true },
-	{ "hide_sponsored", true },
 	{ "notify_deleted", false },
 	{ "pre_save_media", false },
 	{ "restore_backup_media", true },
 	{ "record_streams", false },
-	{ "own_ads", true },
 	{ "finish_downloads", true },
 	{ "error_reports", true },
-	{ "ad_on_interaction", false },
 	{ "hidden_in_search", false },
 	{ "web_devtools", false },
 	{ "strip_metadata", true },
@@ -116,6 +113,13 @@ bool Enabled(Flag flag) {
 
 void SetEnabled(Flag flag, bool value) {
 	EnsureLoaded();
+	// Settings rows push their initial value through here when the page
+	// opens. Without this check every row rewrote paradoks.ini (a full
+	// QSettings sync to disk each time, dozens per opening) and re-fired
+	// the ghost events although nothing had changed.
+	if (Values[int(flag)].load() == value) {
+		return;
+	}
 	Values[int(flag)] = value;
 	auto settings = QSettings(FilePath(), QSettings::IniFormat);
 	settings.setValue(QString::fromLatin1(kFlags[int(flag)].key), value);

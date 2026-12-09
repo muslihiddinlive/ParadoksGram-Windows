@@ -273,7 +273,9 @@ const char kOptionForumHideChatsList[] = "forum-hide-chats-list";
 namespace {
 
 [[nodiscard]] QString ParadoksUpdateText(int build, int percent) {
-	if (percent < 0) {
+	if (percent == Paradoks::Update::kProgressRestart) {
+		return u"Yangi versiya tayyor  \u00B7  qayta oching"_q;
+	} else if (percent < 0) {
 		return u"ParadoksGram yangilanishi: V%1"_q.arg(build);
 	} else if (percent > 100) {
 		return u"V%1 o'rnatilmoqda..."_q.arg(build);
@@ -2849,9 +2851,12 @@ void Widget::updateParadoksProgress(int percent) {
 	if (!_updateTelegram) {
 		return;
 	}
-	_updateTelegram->setProgress(percent);
+	const auto ready = (percent == Paradoks::Update::kProgressRestart);
+	_updateTelegram->setProgress(ready ? -1 : percent);
 	_updateTelegram->setText(ParadoksUpdateText(
-		Paradoks::Update::AvailableBuild(),
+		ready
+			? Paradoks::Update::InstalledBuild()
+			: Paradoks::Update::AvailableBuild(),
 		percent));
 }
 
@@ -2871,9 +2876,12 @@ void Widget::checkParadoksUpdate(int build) {
 			st::dialogsInstallUpdateOver,
 			true);
 		_updateTelegram->show();
-		_updateTelegram->setProgress(Paradoks::Update::Progress());
+		updateParadoksProgress(Paradoks::Update::Progress());
 		_updateTelegram->setClickedCallback([=] {
-			if (Paradoks::Update::Progress() < 0) {
+			const auto progress = Paradoks::Update::Progress();
+			if (progress == Paradoks::Update::kProgressRestart) {
+				Core::Restart();
+			} else if (progress < 0) {
 				Paradoks::Update::Start();
 			}
 		});

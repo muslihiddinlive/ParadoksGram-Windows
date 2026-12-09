@@ -17,6 +17,7 @@ namespace Ui {
 class GenericBox;
 class PopupMenu;
 class Show;
+class VerticalLayout;
 } // namespace Ui
 
 class DocumentData;
@@ -32,6 +33,29 @@ void SaveStickerChoice(
 void SettingsBox(
 	not_null<Ui::GenericBox*> box,
 	not_null<Window::SessionController*> controller);
+
+// The ParadoksGram settings are split into pages like the official ones.
+// Main is the front page (logo and update rows, the section buttons are added
+// by Settings::ParadoksPage); All is every row on one page, with the search.
+enum class Category {
+	All,
+	Main,
+	General,
+	Ghost,
+	Look,
+	Download,
+	Privacy,
+	Backup,
+	Developer,
+};
+
+[[nodiscard]] QString CategoryTitle(Category category);
+
+// Fills one page of the ParadoksGram settings (see Settings::ParadoksPage).
+void BuildSettings(
+	not_null<Ui::VerticalLayout*> container,
+	not_null<Window::SessionController*> controller,
+	Category category = Category::All);
 
 // Copies the ID of a sticker / GIF / custom emoji of the message.
 void AddIdActions(

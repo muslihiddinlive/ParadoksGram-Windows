@@ -34,7 +34,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #ifdef Q_OS_WIN
 #include <windows.h>
-#endif // Q_OS_WIN
+#elif defined Q_OS_LINUX // Q_OS_WIN
+#include "base/platform/linux/base_linux_xcb_utilities.h"
+#endif // Q_OS_WIN || Q_OS_LINUX
 
 namespace Paradoks::Hotkey {
 namespace {
@@ -48,6 +50,9 @@ struct Saved {
 	uint modifiers = 0;
 	uint vk = 0;
 	QString title;
+	// Saved without a global grab (Wayland, macOS): the key is a Qt key, and
+	// the shortcut only works while a ParadoksGram window has the focus.
+	bool inApp = false;
 };
 
 [[nodiscard]] QString IniPath() {
@@ -71,6 +76,9 @@ struct Saved {
 			result[i].vk = settings.value(prefix + u"/vk"_q, 0).toUInt();
 			result[i].title = settings.value(
 				prefix + u"/title"_q).toString();
+			result[i].inApp = settings.value(
+				prefix + u"/inapp"_q,
+				false).toBool();
 		}
 		return result;
 	}();
@@ -88,6 +96,7 @@ void Save(Slot slot) {
 	settings.setValue(prefix + u"/mod"_q, saved.modifiers);
 	settings.setValue(prefix + u"/vk"_q, saved.vk);
 	settings.setValue(prefix + u"/title"_q, saved.title);
+	settings.setValue(prefix + u"/inapp"_q, saved.inApp);
 	settings.sync();
 }
 
@@ -104,13 +113,15 @@ void OpenHidden() {
 	ShowHiddenChats(controller);
 }
 
-#ifdef Q_OS_WIN
-
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
 using FilterResult = qintptr;
 #else // Qt >= 6
 using FilterResult = long;
 #endif // Qt >= 6
+
+#ifdef Q_OS_WIN
+
+constexpr auto kMetaName = "Win+";
 
 class NativeFilter final : public QAbstractNativeEventFilter {
 public:
@@ -149,7 +160,7 @@ public:
 		vk) != FALSE;
 }
 
-[[nodiscard]] uint WinModifiers(Qt::KeyboardModifiers modifiers) {
+[[nodiscard]] uint NativeModifiers(Qt::KeyboardModifiers modifiers) {
 	auto result = uint(0);
 	if (modifiers & Qt::ControlModifier) {
 		result |= MOD_CONTROL;
@@ -166,17 +177,316 @@ public:
 	return result;
 }
 
-[[nodiscard]] bool IsFunctionKey(uint vk) {
+[[nodiscard]] uint NativeKey(not_null<const QKeyEvent*> e) {
+	return uint(e->nativeVirtualKey());
+}
+
+// Function keys may be used without Ctrl, Alt or Shift.
+[[nodiscard]] bool AllowedAlone(not_null<const QKeyEvent*> e) {
+	const auto vk = NativeKey(e);
 	return (vk >= VK_F1) && (vk <= VK_F24);
 }
 
-#else // Q_OS_WIN
+#elif defined Q_OS_LINUX // Q_OS_WIN
+
+// X11 only: the combination is grabbed on the root window. What is saved is
+// the key code (the physical key), so it works in any keyboard layout.
+
+constexpr auto kMetaName = "Super+";
+constexpr auto kGrabModeAsync = uint8_t(1);
+constexpr auto kModifierMask = uint(XCB_MOD_MASK_SHIFT
+	| XCB_MOD_MASK_CONTROL
+	| XCB_MOD_MASK_1
+	| XCB_MOD_MASK_4);
+
+// A grab matches the modifiers exactly, so Caps Lock and Num Lock (Mod2)
+// need grabs of their own.
+constexpr uint kLockVariants[] = {
+	0,
+	XCB_MOD_MASK_LOCK,
+	XCB_MOD_MASK_2,
+	XCB_MOD_MASK_LOCK | XCB_MOD_MASK_2,
+};
+
+struct Grab {
+	uint modifiers = 0;
+	uint keycode = 0;
+	bool held = false;
+	xcb_timestamp_t released = 0;
+};
+
+[[nodiscard]] std::array<Grab, int(Slot::kCount)> &Grabs() {
+	static auto result = std::array<Grab, int(Slot::kCount)>();
+	return result;
+}
+
+using GrabKeyRequest = xcb_void_cookie_t(
+	xcb_connection_t*,
+	uint8_t, // owner_events
+	xcb_window_t,
+	uint16_t, // modifiers
+	xcb_keycode_t,
+	uint8_t, // pointer_mode
+	uint8_t); // keyboard_mode
+
+using UngrabKeyRequest = xcb_void_cookie_t(
+	xcb_connection_t*,
+	xcb_keycode_t,
+	xcb_window_t,
+	uint16_t); // modifiers
+
+[[nodiscard]] xcb_connection_t *X11Connection() {
+	namespace XCB = base::Platform::XCB;
+	const auto result = XCB::GetConnectionFromQt();
+	return (result && !XCB::Library::xcb_connection_has_error(result))
+		? result
+		: nullptr;
+}
+
+[[nodiscard]] bool Register(Slot slot, uint modifiers, uint keycode) {
+	namespace XCB = base::Platform::XCB;
+	static const auto grabKey = XCB::Library::LoadSymbol<GrabKeyRequest>(
+		"xcb_grab_key_checked");
+	static const auto ungrabKey = XCB::Library::LoadSymbol<
+		UngrabKeyRequest>("xcb_ungrab_key_checked");
+
+	const auto connection = X11Connection();
+	const auto root = connection
+		? XCB::GetRootWindow(connection)
+		: xcb_window_t(0);
+	if (!root || !grabKey || !ungrabKey) {
+		return !keycode;
+	}
+	const auto check = [&](xcb_void_cookie_t cookie) {
+		return !XCB::MakeErrorPointer(
+			XCB::Library::xcb_request_check(connection, cookie));
+	};
+	const auto ungrab = [&](uint mods, uint code) {
+		for (const auto lock : kLockVariants) {
+			(void)check(ungrabKey(
+				connection,
+				xcb_keycode_t(code),
+				root,
+				uint16_t(mods | lock)));
+		}
+	};
+
+	auto &grab = Grabs()[int(slot)];
+	if (grab.keycode) {
+		ungrab(grab.modifiers, grab.keycode);
+		grab = Grab();
+	}
+	if (!keycode) {
+		return true;
+	}
+	for (const auto &other : Grabs()) {
+		if (other.keycode == keycode && other.modifiers == modifiers) {
+			return false;
+		}
+	}
+	for (const auto lock : kLockVariants) {
+		if (!check(grabKey(
+				connection,
+				0,
+				root,
+				uint16_t(modifiers | lock),
+				xcb_keycode_t(keycode),
+				kGrabModeAsync,
+				kGrabModeAsync))) {
+			ungrab(modifiers, keycode); // Taken by another program.
+			return false;
+		}
+	}
+	grab.modifiers = modifiers;
+	grab.keycode = keycode;
+	return true;
+}
+
+class NativeFilter final : public QAbstractNativeEventFilter {
+public:
+	bool nativeEventFilter(
+			const QByteArray &eventType,
+			void *message,
+			FilterResult *result) override {
+		if (eventType != "xcb_generic_event_t") {
+			return false;
+		}
+		const auto generic = static_cast<xcb_generic_event_t*>(message);
+		const auto type = (generic->response_type & 0x7F);
+		if (type != XCB_KEY_PRESS && type != XCB_KEY_RELEASE) {
+			return false;
+		}
+		const auto event = reinterpret_cast<xcb_key_press_event_t*>(
+			generic);
+		if (event->event != event->root) {
+			return false; // Ordinary typing in one of our windows.
+		}
+		for (auto i = 0; i != int(Slot::kCount); ++i) {
+			auto &grab = Grabs()[i];
+			if (!grab.keycode || grab.keycode != event->detail) {
+				continue;
+			} else if (type == XCB_KEY_RELEASE) {
+				if (!grab.held) {
+					continue;
+				}
+				grab.held = false;
+				grab.released = event->time;
+				return true;
+			} else if (grab.modifiers != (event->state & kModifierMask)) {
+				continue;
+			}
+			// Auto-repeat must not flip the switch over and over.
+			const auto repeat = grab.held
+				|| (grab.released && grab.released == event->time);
+			grab.held = true;
+			if (!repeat) {
+				const auto slot = Slot(i);
+				QTimer::singleShot(0, [=] {
+					if (slot == Slot::Ghost) {
+						ToggleGhost();
+					} else {
+						OpenHidden();
+					}
+				});
+			}
+			return true;
+		}
+		return false;
+	}
+};
+
+[[nodiscard]] uint NativeModifiers(Qt::KeyboardModifiers modifiers) {
+	auto result = uint(0);
+	if (modifiers & Qt::ControlModifier) {
+		result |= XCB_MOD_MASK_CONTROL;
+	}
+	if (modifiers & Qt::AltModifier) {
+		result |= XCB_MOD_MASK_1;
+	}
+	if (modifiers & Qt::ShiftModifier) {
+		result |= XCB_MOD_MASK_SHIFT;
+	}
+	if (modifiers & Qt::MetaModifier) {
+		result |= XCB_MOD_MASK_4;
+	}
+	return result;
+}
+
+[[nodiscard]] uint NativeKey(not_null<const QKeyEvent*> e) {
+	return uint(e->nativeScanCode());
+}
+
+// Function keys may be used without Ctrl, Alt or Shift.
+[[nodiscard]] bool AllowedAlone(not_null<const QKeyEvent*> e) {
+	return (e->key() >= Qt::Key_F1) && (e->key() <= Qt::Key_F35);
+}
+
+#else // Q_OS_WIN || Q_OS_LINUX
 
 [[nodiscard]] bool Register(Slot slot, uint modifiers, uint vk) {
 	return false;
 }
 
-#endif // Q_OS_WIN
+#endif // Q_OS_WIN || Q_OS_LINUX
+
+#ifndef Q_OS_WIN
+
+// Wayland and macOS have no global key grabs (X11 has them, see above), so
+// there the combination is caught inside the app instead: it works while a
+// ParadoksGram window has the focus.
+
+[[nodiscard]] bool GlobalAvailable() {
+#ifdef Q_OS_LINUX
+	return X11Connection() != nullptr;
+#else // Q_OS_LINUX
+	return false;
+#endif // Q_OS_LINUX
+}
+
+// Saved in the same ini keys, but with its own bit values.
+[[nodiscard]] uint InAppModifiers(Qt::KeyboardModifiers modifiers) {
+	auto result = uint(0);
+	if (modifiers & Qt::ControlModifier) {
+		result |= 1;
+	}
+	if (modifiers & Qt::AltModifier) {
+		result |= 2;
+	}
+	if (modifiers & Qt::ShiftModifier) {
+		result |= 4;
+	}
+	if (modifiers & Qt::MetaModifier) {
+		result |= 8;
+	}
+	return result;
+}
+
+[[nodiscard]] QString InAppTitle(Qt::KeyboardModifiers modifiers, int key) {
+	auto title = QString();
+	if (modifiers & Qt::ControlModifier) {
+		title += u"Ctrl+"_q;
+	}
+	if (modifiers & Qt::AltModifier) {
+		title += u"Alt+"_q;
+	}
+	if (modifiers & Qt::ShiftModifier) {
+		title += u"Shift+"_q;
+	}
+	if (modifiers & Qt::MetaModifier) {
+		title += u"Meta+"_q;
+	}
+	title += QKeySequence(key).toString(QKeySequence::NativeText);
+	return title;
+}
+
+void Trigger(Slot slot) {
+	if (slot == Slot::Ghost) {
+		ToggleGhost();
+	} else {
+		OpenHidden();
+	}
+}
+
+class AppFilter final : public QObject {
+public:
+	explicit AppFilter(QObject *parent)
+	: QObject(parent) {
+	}
+
+	bool eventFilter(QObject *watched, QEvent *event) override {
+		const auto type = event->type();
+		if (type != QEvent::KeyPress && type != QEvent::ShortcutOverride) {
+			return false;
+		}
+		const auto e = static_cast<QKeyEvent*>(event);
+		if (e->isAutoRepeat()) {
+			return false;
+		}
+		for (auto i = 0; i != int(Slot::kCount); ++i) {
+			const auto slot = Slot(i);
+			const auto &saved = Current(slot);
+			if (!saved.inApp
+				|| !saved.vk
+				|| (uint(e->key()) != saved.vk)
+				|| (InAppModifiers(e->modifiers()) != saved.modifiers)) {
+				continue;
+			}
+			if (type == QEvent::ShortcutOverride) {
+				// Claim the key, so no other shortcut of the app takes it first.
+				event->accept();
+			} else {
+				QTimer::singleShot(0, [=] {
+					Trigger(slot);
+				});
+			}
+			return true;
+		}
+		return false;
+	}
+
+};
+
+#endif // !Q_OS_WIN
 
 class Overlay final : public QWidget {
 public:
@@ -187,6 +497,9 @@ public:
 			| Qt::FramelessWindowHint
 			| Qt::WindowStaysOnTopHint
 			| Qt::WindowDoesNotAcceptFocus
+#ifdef Q_OS_LINUX
+			| Qt::X11BypassWindowManagerHint
+#endif // Q_OS_LINUX
 			| Qt::NoDropShadowWindowHint)
 	, _text(on
 		? u"Ghost mode ishga tushdi"_q
@@ -304,13 +617,17 @@ void Start() {
 		return;
 	}
 	started = true;
-#ifdef Q_OS_WIN
+#if defined Q_OS_WIN || defined Q_OS_LINUX
 	QCoreApplication::instance()->installNativeEventFilter(
 		new NativeFilter());
-#endif // Q_OS_WIN
+#endif // Q_OS_WIN || Q_OS_LINUX
+#ifndef Q_OS_WIN
+	QCoreApplication::instance()->installEventFilter(
+		new AppFilter(QCoreApplication::instance()));
+#endif // !Q_OS_WIN
 	for (auto i = 0; i != int(Slot::kCount); ++i) {
 		const auto &saved = Current(Slot(i));
-		if (saved.vk) {
+		if (saved.vk && !saved.inApp) {
 			(void)Register(Slot(i), saved.modifiers, saved.vk);
 		}
 	}
@@ -348,7 +665,15 @@ void CaptureBox(
 		st::boxLabel));
 	box->addRow(object_ptr<Ui::FlatLabel>(
 		box,
+#ifndef Q_OS_WIN
+		GlobalAvailable()
+			? u"Bu birikma Telegram yopiq yoki oynasi orqada bo'lsa ham "
+				"ishlaydi."_q
+			: u"Bu tizimda birikma faqat ParadoksGram oynasi ochiq "
+				"bo'lganda ishlaydi."_q,
+#else // !Q_OS_WIN
 		u"Bu birikma Telegram yopiq yoki oynasi orqada bo'lsa ham ishlaydi."_q,
+#endif // !Q_OS_WIN
 		st::boxLabel));
 
 	const auto weak = QPointer<Ui::GenericBox>(box.get());
@@ -369,23 +694,77 @@ void CaptureBox(
 			weak->closeBox();
 			return;
 		}
-#ifdef Q_OS_WIN
+#ifndef Q_OS_WIN
+		if (!GlobalAvailable()) {
+			// No global grab here (Wayland, macOS): catch it inside the app.
+			const auto inAppMask = Qt::ControlModifier
+				| Qt::AltModifier
+				| Qt::ShiftModifier
+				| Qt::MetaModifier;
+			const auto inAppModifiers = e->modifiers() & inAppMask;
+			const auto key = uint(e->key());
+			const auto functionKey = (e->key() >= Qt::Key_F1)
+				&& (e->key() <= Qt::Key_F35);
+			if (!key || (!inAppModifiers && !functionKey)) {
+				status->setText(
+					u"Ctrl, Alt yoki Shift bilan birga bosing."_q);
+				return;
+			}
+			const auto portable = InAppModifiers(inAppModifiers);
+			for (auto i = 0; i != int(Slot::kCount); ++i) {
+				const auto &other = Current(Slot(i));
+				if ((Slot(i) != slot)
+					&& other.inApp
+					&& (other.vk == key)
+					&& (other.modifiers == portable)) {
+					status->setText(
+						u"Bu birikma boshqa amal uchun band. "
+						"Boshqasini bosing."_q);
+					return;
+				}
+			}
+			auto &inApp = Current(slot);
+			if (!inApp.inApp) {
+				(void)Register(slot, 0, 0); // Let go of an old global grab.
+			}
+			inApp.inApp = true;
+			inApp.modifiers = portable;
+			inApp.vk = key;
+			inApp.title = InAppTitle(inAppModifiers, e->key());
+			Save(slot);
+			weak->closeBox();
+			if (changed) {
+				changed();
+			}
+			return;
+		}
+#endif // !Q_OS_WIN
+#if defined Q_OS_WIN || defined Q_OS_LINUX
+#ifdef Q_OS_LINUX
+		if (!X11Connection()) {
+			status->setText(
+				u"Global shortcut faqat X11 sessiyasida ishlaydi."_q);
+			return;
+		}
+#endif // Q_OS_LINUX
 		const auto mask = Qt::ControlModifier
 			| Qt::AltModifier
 			| Qt::ShiftModifier
 			| Qt::MetaModifier;
 		const auto modifiers = e->modifiers() & mask;
-		const auto vk = uint(e->nativeVirtualKey());
-		if (!vk || (!modifiers && !IsFunctionKey(vk))) {
+		const auto vk = NativeKey(e);
+		if (!vk || (!modifiers && !AllowedAlone(e))) {
 			status->setText(
 				u"Ctrl, Alt yoki Shift bilan birga bosing."_q);
 			return;
 		}
 		auto &saved = Current(slot);
 		const auto previous = saved;
-		const auto winModifiers = WinModifiers(modifiers);
-		if (!Register(slot, winModifiers, vk)) {
-			(void)Register(slot, previous.modifiers, previous.vk);
+		const auto nativeModifiers = NativeModifiers(modifiers);
+		if (!Register(slot, nativeModifiers, vk)) {
+			if (!previous.inApp) {
+				(void)Register(slot, previous.modifiers, previous.vk);
+			}
 			status->setText(
 				u"Bu birikma band. Boshqasini bosing."_q);
 			return;
@@ -401,21 +780,22 @@ void CaptureBox(
 			title += u"Shift+"_q;
 		}
 		if (modifiers & Qt::MetaModifier) {
-			title += u"Win+"_q;
+			title += QString::fromLatin1(kMetaName);
 		}
 		title += QKeySequence(int(e->key())).toString(
 			QKeySequence::NativeText);
-		saved.modifiers = winModifiers;
+		saved.modifiers = nativeModifiers;
 		saved.vk = vk;
 		saved.title = title;
+		saved.inApp = false;
 		Save(slot);
 		weak->closeBox();
 		if (changed) {
 			changed();
 		}
-#else // Q_OS_WIN
-		status->setText(u"Bu funksiya faqat Windows'da ishlaydi."_q);
-#endif // Q_OS_WIN
+#else // Q_OS_WIN || Q_OS_LINUX
+		status->setText(u"Bu funksiya bu tizimda ishlamaydi."_q);
+#endif // Q_OS_WIN || Q_OS_LINUX
 	});
 	QCoreApplication::instance()->installEventFilter(filter);
 
