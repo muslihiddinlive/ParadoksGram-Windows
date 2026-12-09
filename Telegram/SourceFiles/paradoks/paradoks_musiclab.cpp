@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "paradoks/paradoks_debug.h"
 #include "paradoks/paradoks_config.h"
+#include "paradoks/paradoks_mp3enc.h"
 #include "ui/chat/message_bubble.h"
 #include "ui/rp_widget.h"
 #include "styles/style_basic.h"
@@ -616,6 +617,90 @@ private:
 	return true;
 }
 
+[[nodiscard]] bool WriteMp3(
+		const QString &path,
+		const QString &title,
+		int kbps,
+		const Pcm &pcm,
+		const Params &p,
+		int64 fromFrame,
+		int64 toFrame,
+		Fn<void(int)> progress,
+		const std::atomic<bool> &cancel) {
+	const auto speed = p.speed();
+	const auto total = std::min<int64>(toFrame, pcm.frames());
+	fromFrame = std::clamp<int64>(fromFrame, 0, total);
+	const auto outFrames = int64((total - fromFrame) / speed);
+	if (outFrames <= 0) {
+		return false;
+	}
+	QFile file(path);
+	QDir().mkpath(QFileInfo(path).absolutePath());
+	if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+		return false;
+	}
+	const auto tag = Paradoks::Mp3::Id3Title(title.toStdU16String());
+	if (!tag.empty()) {
+		file.write(
+			reinterpret_cast<const char*>(tag.data()),
+			qint64(tag.size()));
+	}
+	auto failed = false;
+	auto encoder = std::make_unique<Paradoks::Mp3::Encoder>(
+		kRate,
+		kbps,
+		[&](const uint8_t *data, size_t size) {
+			if (file.write(
+					reinterpret_cast<const char*>(data),
+					qint64(size)) != qint64(size)) {
+				failed = true;
+			}
+		});
+	if (!encoder->valid()) {
+		file.close();
+		file.remove();
+		return false;
+	}
+
+	auto chain = Chain(p);
+	constexpr auto kChunk = 1 << 14;
+	auto chunk = std::vector<int16_t>(size_t(kChunk) * 2);
+	auto lastPercent = -1;
+	for (auto done = int64(0); done < outFrames;) {
+		if (cancel.load()) {
+			file.close();
+			file.remove();
+			return false;
+		}
+		const auto take = int(std::min<int64>(kChunk, outFrames - done));
+		for (auto i = 0; i != take; ++i) {
+			const auto pos = fromFrame + (done + i) * double(speed);
+			const auto i0 = int64(pos);
+			const auto frac = float(pos - i0);
+			const auto i1 = std::min<int64>(i0 + 1, total - 1);
+			auto l = pcm.l[i0] + (pcm.l[i1] - pcm.l[i0]) * frac;
+			auto r = pcm.r[i0] + (pcm.r[i1] - pcm.r[i0]) * frac;
+			chain.process(l, r, done + i);
+			chunk[size_t(i) * 2] = int16_t(std::clamp(l, -1.f, 1.f) * 32767.f);
+			chunk[size_t(i) * 2 + 1] = int16_t(std::clamp(r, -1.f, 1.f) * 32767.f);
+		}
+		encoder->write(chunk.data(), size_t(take));
+		done += take;
+		const auto percent = int(done * 100 / outFrames);
+		if (progress && percent != lastPercent) {
+			lastPercent = percent;
+			progress(percent);
+		}
+	}
+	encoder->finish();
+	file.close();
+	if (failed) {
+		file.remove();
+		return false;
+	}
+	return true;
+}
+
 // ---- Helpers ----
 
 [[nodiscard]] QString WorkDir() {
@@ -1064,6 +1149,7 @@ class GlassStudio final : public Ui::RpWidget {
 public:
 	struct Callbacks {
 		Fn<void()> exportWav;
+		Fn<void()> exportMp3;
 		Fn<void()> share;
 		Fn<void()> save;
 		Fn<void()> close;
@@ -1560,8 +1646,13 @@ private:
 		// Tab 3: export.
 		add(
 			Kind::Button,
-			QRect(left, 412, width, 46),
-			u"WAV saqlash va Saved Messages'ga yuborish"_q,
+			QRect(left, 412, (width - 10) / 2, 46),
+			u"MP3 saqlash"_q,
+			3).action = _callbacks.exportMp3;
+		add(
+			Kind::Button,
+			QRect(left + (width - 10) / 2 + 10, 412, (width - 10) / 2, 46),
+			u"WAV saqlash"_q,
 			3).action = _callbacks.exportWav;
 		add(
 			Kind::Primary,
@@ -1958,7 +2049,7 @@ private:
 			p.drawText(
 				QRect(left + 4, 590, kStudioWidth - 2 * left - 8, 60),
 				Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap,
-				u"Effektlar qo'llangan holda butun trek WAV qilib tayyorlanadi."_q);
+				u"Effektlar qo'llangan holda butun trek MP3 (192 kbps) yoki WAV qilib tayyorlanadi."_q);
 		}
 	}
 
@@ -2198,7 +2289,7 @@ void LabBox(
 	});
 
 	// Render the whole track with the effects to a WAV file.
-	const auto render = [=](bool toDownloads, Fn<void(QString)> done) {
+	const auto render = [=](bool toDownloads, bool mp3, Fn<void(QString)> done) {
 		if (!state->loaded) {
 			box->showToast(u"Musiqa hali o'qilmoqda"_q);
 			return;
@@ -2206,6 +2297,7 @@ void LabBox(
 			return;
 		}
 		const auto reuse = !toDownloads
+			&& !mp3
 			&& !state->dirty
 			&& !state->output.isEmpty()
 			&& QFile::exists(state->output);
@@ -2224,23 +2316,35 @@ void LabBox(
 		const auto target = folder
 			+ '/'
 			+ SafeName(state->name)
-			+ u" (vibe).wav"_q;
+			+ (mp3 ? u" (vibe).mp3"_q : u" (vibe).wav"_q);
 		crl::async([=] {
-			const auto ok = WriteWav(
-				target,
-				state->pcm,
-				params,
-				0,
-				state->pcm.frames(),
-				[=](int percent) {
-					crl::on_main([=] {
-						if (!state->closed) {
-							state->status = u"Tayyorlanmoqda: "_q
-								+ QString::number(percent) + '%';
-						}
-					});
-				},
-				state->cancel);
+			const auto progressFn = [=](int percent) {
+				crl::on_main([=] {
+					if (!state->closed) {
+						state->status = u"Tayyorlanmoqda: "_q
+							+ QString::number(percent) + '%';
+					}
+				});
+			};
+			const auto ok = mp3
+				? WriteMp3(
+					target,
+					state->name,
+					192,
+					state->pcm,
+					params,
+					0,
+					state->pcm.frames(),
+					progressFn,
+					state->cancel)
+				: WriteWav(
+					target,
+					state->pcm,
+					params,
+					0,
+					state->pcm.frames(),
+					progressFn,
+					state->cancel);
 			crl::on_main([=] {
 				state->busy = false;
 				if (state->closed) {
@@ -2261,8 +2365,16 @@ void LabBox(
 	};
 
 	auto callbacks = GlassStudio::Callbacks();
+	callbacks.exportMp3 = [=] {
+		render(true, true, [=](QString file) {
+			File::ShowInFolder(file);
+			const auto history = session->data().history(session->userPeerId());
+			SendFile(session, history, file, u"🎧 "_q + Describe(state->params));
+			box->showToast(u"MP3 saqlandi va Saved Messages'ga yuborildi"_q);
+		});
+	};
 	callbacks.exportWav = [=] {
-		render(true, [=](QString file) {
+		render(true, false, [=](QString file) {
 			File::ShowInFolder(file);
 			const auto history = session->data().history(session->userPeerId());
 			SendFile(session, history, file, u"🎧 "_q + Describe(state->params));
@@ -2270,14 +2382,14 @@ void LabBox(
 		});
 	};
 	callbacks.save = [=] {
-		render(false, [=](QString file) {
+		render(false, false, [=](QString file) {
 			const auto history = session->data().history(session->userPeerId());
 			SendFile(session, history, file, u"🎧 "_q + Describe(state->params));
 			box->showToast(u"Saved Messages'ga yuborildi"_q);
 		});
 	};
 	callbacks.share = [=] {
-		render(false, [=](QString file) {
+		render(false, false, [=](QString file) {
 			const auto strong = weak.get();
 			if (!strong) {
 				return;
