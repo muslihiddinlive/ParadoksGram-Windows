@@ -36,6 +36,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <windows.h>
 #endif // Q_OS_WIN
 
+#ifdef Q_OS_LINUX
+#include "base/platform/linux/base_linux_xcb_library.h"
+#include "base/platform/linux/base_linux_xcb_utilities.h"
+
+#include <QtCore/QLibrary>
+#include <cstdlib>
+#endif // Q_OS_LINUX
+
 namespace Paradoks::Hotkey {
 namespace {
 
@@ -170,13 +178,197 @@ public:
 	return (vk >= VK_F1) && (vk <= VK_F24);
 }
 
-#else // Q_OS_WIN
+#elif defined Q_OS_LINUX
+
+// Global hotkeys on X11 are key grabs on the root window. Wayland has no such
+// thing, so there the hotkeys stay off. "vk" is the X11 keycode of the key.
+constexpr auto kXcbShift = uint(1); // XCB_MOD_MASK_SHIFT
+constexpr auto kXcbLock = uint(2); // XCB_MOD_MASK_LOCK (Caps Lock)
+constexpr auto kXcbControl = uint(4); // XCB_MOD_MASK_CONTROL
+constexpr auto kXcbAlt = uint(8); // XCB_MOD_MASK_1
+constexpr auto kXcbNumLock = uint(16); // XCB_MOD_MASK_2
+constexpr auto kXcbSuper = uint(64); // XCB_MOD_MASK_4
+constexpr auto kXcbRelevant = kXcbShift | kXcbControl | kXcbAlt | kXcbSuper;
+constexpr auto kXcbKeyPress = uint8_t(2); // XCB_KEY_PRESS
+constexpr auto kXcbGrabModeAsync = uint8_t(1); // XCB_GRAB_MODE_ASYNC
+
+// A grab must be made for every state of Caps Lock and Num Lock.
+constexpr uint kLockCombos[] = {
+	0,
+	kXcbLock,
+	kXcbNumLock,
+	kXcbLock | kXcbNumLock,
+};
+
+using GrabKeyFn = xcb_void_cookie_t(*)(
+	xcb_connection_t *connection,
+	uint8_t ownerEvents,
+	xcb_window_t grabWindow,
+	uint16_t modifiers,
+	xcb_keycode_t key,
+	uint8_t pointerMode,
+	uint8_t keyboardMode);
+using UngrabKeyFn = xcb_void_cookie_t(*)(
+	xcb_connection_t *connection,
+	xcb_keycode_t key,
+	xcb_window_t grabWindow,
+	uint16_t modifiers);
+
+struct XcbFunctions {
+	GrabKeyFn grab = nullptr;
+	UngrabKeyFn ungrab = nullptr;
+};
+
+// The shared xcb wrapper has no key grabs, so they are loaded here.
+[[nodiscard]] const XcbFunctions &Functions() {
+	static const auto result = [] {
+		auto functions = XcbFunctions();
+		const auto library = new QLibrary(u"xcb"_q, 1); // Stays loaded.
+		if (library->load()) {
+			functions.grab = reinterpret_cast<GrabKeyFn>(
+				library->resolve("xcb_grab_key_checked"));
+			functions.ungrab = reinterpret_cast<UngrabKeyFn>(
+				library->resolve("xcb_ungrab_key_checked"));
+		}
+		return functions;
+	}();
+	return result;
+}
+
+struct Grabbed {
+	uint modifiers = 0;
+	uint keycode = 0;
+};
+
+[[nodiscard]] std::array<Grabbed, int(Slot::kCount)> &GrabbedKeys() {
+	static auto result = std::array<Grabbed, int(Slot::kCount)>();
+	return result;
+}
+
+[[nodiscard]] bool OnX11() {
+	return QGuiApplication::platformName() == u"xcb"_q;
+}
+
+[[nodiscard]] bool Register(Slot slot, uint modifiers, uint keycode) {
+	using namespace base::Platform::XCB::Library;
+
+	const auto &functions = Functions();
+	const auto connection = OnX11()
+		? base::Platform::XCB::GetConnectionFromQt()
+		: nullptr;
+	if (!connection
+		|| !functions.grab
+		|| !functions.ungrab
+		|| xcb_connection_has_error(connection)) {
+		return !keycode;
+	}
+	const auto root = base::Platform::XCB::GetRootWindow(connection);
+	if (!root) {
+		return !keycode;
+	}
+
+	const auto ungrab = [&](const Grabbed &keys) {
+		for (const auto extra : kLockCombos) {
+			std::free(xcb_request_check(
+				connection,
+				functions.ungrab(
+					connection,
+					xcb_keycode_t(keys.keycode),
+					root,
+					uint16_t(keys.modifiers | extra))));
+		}
+	};
+	auto &grabbed = GrabbedKeys()[int(slot)];
+	if (grabbed.keycode) {
+		ungrab(grabbed);
+		grabbed = Grabbed();
+	}
+	if (!keycode) {
+		return true;
+	}
+	auto ok = true;
+	for (const auto extra : kLockCombos) {
+		const auto error = xcb_request_check(
+			connection,
+			functions.grab(
+				connection,
+				1,
+				root,
+				uint16_t(modifiers | extra),
+				xcb_keycode_t(keycode),
+				kXcbGrabModeAsync,
+				kXcbGrabModeAsync));
+		if (error) {
+			ok = false;
+			std::free(error);
+		}
+	}
+	if (!ok) {
+		ungrab({ modifiers, keycode });
+		return false;
+	}
+	grabbed = { modifiers, keycode };
+	return true;
+}
+
+[[nodiscard]] uint X11Modifiers(Qt::KeyboardModifiers modifiers) {
+	auto result = uint(0);
+	if (modifiers & Qt::ControlModifier) {
+		result |= kXcbControl;
+	}
+	if (modifiers & Qt::AltModifier) {
+		result |= kXcbAlt;
+	}
+	if (modifiers & Qt::ShiftModifier) {
+		result |= kXcbShift;
+	}
+	if (modifiers & Qt::MetaModifier) {
+		result |= kXcbSuper;
+	}
+	return result;
+}
+
+class NativeFilter final : public QAbstractNativeEventFilter {
+public:
+	bool nativeEventFilter(
+			const QByteArray &eventType,
+			void *message,
+			qintptr *) override {
+		if (eventType != "xcb_generic_event_t" || !message) {
+			return false;
+		}
+		const auto event = static_cast<xcb_key_press_event_t*>(message);
+		if ((event->response_type & ~0x80) != kXcbKeyPress) {
+			return false;
+		}
+		const auto state = uint(event->state) & kXcbRelevant;
+		const auto &grabbed = GrabbedKeys();
+		for (auto i = 0; i != int(Slot::kCount); ++i) {
+			if (grabbed[i].keycode
+				&& grabbed[i].keycode == uint(event->detail)
+				&& grabbed[i].modifiers == state) {
+				const auto slot = Slot(i);
+				QTimer::singleShot(0, [=] {
+					if (slot == Slot::Ghost) {
+						ToggleGhost();
+					} else {
+						OpenHidden();
+					}
+				});
+				return true;
+			}
+		}
+		return false;
+	}
+};
+
+#else // Q_OS_WIN || Q_OS_LINUX
 
 [[nodiscard]] bool Register(Slot slot, uint modifiers, uint vk) {
 	return false;
 }
 
-#endif // Q_OS_WIN
+#endif // Q_OS_WIN || Q_OS_LINUX
 
 class Overlay final : public QWidget {
 public:
@@ -307,6 +499,11 @@ void Start() {
 #ifdef Q_OS_WIN
 	QCoreApplication::instance()->installNativeEventFilter(
 		new NativeFilter());
+#elif defined Q_OS_LINUX
+	if (OnX11()) {
+		QCoreApplication::instance()->installNativeEventFilter(
+			new NativeFilter());
+	}
 #endif // Q_OS_WIN
 	for (auto i = 0; i != int(Slot::kCount); ++i) {
 		const auto &saved = Current(Slot(i));
@@ -413,9 +610,61 @@ void CaptureBox(
 		if (changed) {
 			changed();
 		}
-#else // Q_OS_WIN
+#elif defined Q_OS_LINUX
+		if (!OnX11()) {
+			status->setText(
+				u"Global tugmalar faqat X11 sessiyasida ishlaydi "
+				"(Wayland'da emas)."_q);
+			return;
+		}
+		const auto mask = Qt::ControlModifier
+			| Qt::AltModifier
+			| Qt::ShiftModifier
+			| Qt::MetaModifier;
+		const auto modifiers = e->modifiers() & mask;
+		const auto isFunction = (e->key() >= Qt::Key_F1)
+			&& (e->key() <= Qt::Key_F24);
+		const auto keycode = uint(e->nativeScanCode());
+		if (!keycode || (!modifiers && !isFunction)) {
+			status->setText(
+				u"Ctrl, Alt yoki Shift bilan birga bosing."_q);
+			return;
+		}
+		auto &saved = Current(slot);
+		const auto previous = saved;
+		const auto nativeModifiers = X11Modifiers(modifiers);
+		if (!Register(slot, nativeModifiers, keycode)) {
+			(void)Register(slot, previous.modifiers, previous.vk);
+			status->setText(
+				u"Bu birikma band. Boshqasini bosing."_q);
+			return;
+		}
+		auto title = QString();
+		if (modifiers & Qt::ControlModifier) {
+			title += u"Ctrl+"_q;
+		}
+		if (modifiers & Qt::AltModifier) {
+			title += u"Alt+"_q;
+		}
+		if (modifiers & Qt::ShiftModifier) {
+			title += u"Shift+"_q;
+		}
+		if (modifiers & Qt::MetaModifier) {
+			title += u"Super+"_q;
+		}
+		title += QKeySequence(int(e->key())).toString(
+			QKeySequence::NativeText);
+		saved.modifiers = nativeModifiers;
+		saved.vk = keycode;
+		saved.title = title;
+		Save(slot);
+		weak->closeBox();
+		if (changed) {
+			changed();
+		}
+#else // Q_OS_WIN || Q_OS_LINUX
 		status->setText(u"Bu funksiya faqat Windows'da ishlaydi."_q);
-#endif // Q_OS_WIN
+#endif // Q_OS_WIN || Q_OS_LINUX
 	});
 	QCoreApplication::instance()->installEventFilter(filter);
 
