@@ -26,6 +26,21 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QSettings>
 #include <QtCore/QTimer>
 #include <array>
+#ifdef Q_OS_LINUX
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <thread>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <time.h>
+#include <unistd.h>
+#endif // Q_OS_LINUX
 #include <QtGui/QGuiApplication>
 #include <QtGui/QKeyEvent>
 #include <QtGui/QKeySequence>
@@ -94,7 +109,229 @@ void Save(Slot slot) {
 	settings.sync();
 }
 
+#ifdef Q_OS_LINUX
+
+// Diagnostics for the Linux shortcut: every step is written to
+// tdata/paradoks_hotkey.log and fsync-ed at once, so the last line survives a
+// freeze of the whole system. A watchdog thread records what the main thread
+// is doing (state, kernel wait channel, syscall) and the memory use while the
+// main thread does not answer.
+namespace Diag {
+
+constexpr auto kMaxLines = 1500;
+constexpr auto kMaxForcedLines = 4000;
+
+int LogFd = -1;
+int MainTid = 0;
+std::atomic<int> Lines = 0;
+std::atomic<long long> LastActivity = 0;
+std::atomic<long long> Heartbeat = 0;
+
+[[nodiscard]] long long NowMs() {
+	auto ts = timespec();
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+void Emit(const char *format, va_list args, int limit) {
+	if (LogFd < 0 || Lines.load() >= limit) {
+		return;
+	}
+	++Lines;
+	char line[600];
+	const auto prefix = snprintf(
+		line,
+		sizeof(line),
+		"[%lld] ",
+		(long long)NowMs());
+	if (prefix < 0 || prefix >= int(sizeof(line)) - 2) {
+		return;
+	}
+	const auto body = vsnprintf(
+		line + prefix,
+		sizeof(line) - prefix - 2,
+		format,
+		args);
+	if (body < 0) {
+		return;
+	}
+	auto size = std::min(prefix + body, int(sizeof(line)) - 2);
+	line[size++] = '\n';
+	if (write(LogFd, line, size) >= 0) {
+		fsync(LogFd);
+	}
+}
+
+__attribute__((format(printf, 1, 2))) void Log(const char *format, ...) {
+	LastActivity = NowMs();
+	va_list args;
+	va_start(args, format);
+	Emit(format, args, kMaxLines);
+	va_end(args);
+}
+
+__attribute__((format(printf, 1, 2))) void Force(const char *format, ...) {
+	va_list args;
+	va_start(args, format);
+	Emit(format, args, kMaxForcedLines);
+	va_end(args);
+}
+
+void ReadFile(const char *path, char *buffer, int size) {
+	buffer[0] = 0;
+	const auto fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) {
+		return;
+	}
+	const auto count = read(fd, buffer, size - 1);
+	close(fd);
+	if (count <= 0) {
+		return;
+	}
+	buffer[count] = 0;
+	for (auto i = 0; i != int(count); ++i) {
+		if (buffer[i] == '\n') {
+			buffer[i] = ' ';
+		}
+	}
+}
+
+[[nodiscard]] int ResidentMb() {
+	char text[128];
+	ReadFile("/proc/self/statm", text, sizeof(text));
+	auto total = 0L, resident = 0L;
+	if (sscanf(text, "%ld %ld", &total, &resident) != 2) {
+		return -1;
+	}
+	return int(resident * sysconf(_SC_PAGESIZE) / (1024 * 1024));
+}
+
+[[nodiscard]] int AvailableMb() {
+	char text[4096];
+	ReadFile("/proc/meminfo", text, sizeof(text));
+	const auto found = strstr(text, "MemAvailable:");
+	auto kb = 0L;
+	if (!found || sscanf(found + 13, "%ld", &kb) != 1) {
+		return -1;
+	}
+	return int(kb / 1024);
+}
+
+void Watchdog() {
+	auto stalled = false;
+	auto lastStallLog = 0ll;
+	while (true) {
+		const auto recentBefore
+			= (NowMs() - LastActivity.load()) < 15000;
+		std::this_thread::sleep_for(
+			std::chrono::milliseconds(recentBefore ? 250 : 500));
+		const auto now = NowMs();
+		const auto age = now - Heartbeat.load();
+		const auto hot = (now - LastActivity.load()) < 30000;
+		if (age >= 1000 && (hot || age >= 5000)) {
+			stalled = true;
+			if (now - lastStallLog < 1000) {
+				continue;
+			}
+			lastStallLog = now;
+			char path[64], statText[256], wchan[64], sys[128];
+			snprintf(path, sizeof(path), "/proc/self/task/%d/stat", MainTid);
+			ReadFile(path, statText, sizeof(statText));
+			snprintf(path, sizeof(path), "/proc/self/task/%d/wchan", MainTid);
+			ReadFile(path, wchan, sizeof(wchan));
+			snprintf(path, sizeof(path), "/proc/self/task/%d/syscall", MainTid);
+			ReadFile(path, sys, sizeof(sys));
+			auto state = '?';
+			auto user = 0UL, kernel = 0UL;
+			if (const auto bracket = strrchr(statText, ')')) {
+				(void)sscanf(
+					bracket + 2,
+					"%c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %lu %lu",
+					&state,
+					&user,
+					&kernel);
+			}
+			char *space = strchr(sys, ' ');
+			if (space) {
+				*space = 0;
+			}
+			Force(
+				"STALL main thread %lldms state=%c utime=%lu stime=%lu "
+				"wchan=[%s] syscall=[%s] rss=%dMB avail=%dMB",
+				age,
+				state,
+				user,
+				kernel,
+				wchan,
+				sys,
+				ResidentMb(),
+				AvailableMb());
+		} else if (stalled && age < 1000) {
+			Force("main thread recovered");
+			stalled = false;
+		} else if (hot && (now - LastActivity.load()) < 15000) {
+			Force(
+				"tick age=%lldms rss=%dMB avail=%dMB",
+				age,
+				ResidentMb(),
+				AvailableMb());
+		}
+	}
+}
+
+[[nodiscard]] const char *Env(const char *name) {
+	const auto value = getenv(name);
+	return value ? value : "";
+}
+
+void Start() {
+	if (LogFd >= 0) {
+		return;
+	}
+	const auto path = (cWorkingDir() + u"tdata/paradoks_hotkey.log"_q)
+		.toLocal8Bit();
+	struct stat info = {};
+	const auto trim = (::stat(path.constData(), &info) == 0)
+		&& (info.st_size > 262144);
+	LogFd = open(
+		path.constData(),
+		O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC,
+		0600);
+	if (LogFd < 0) {
+		return;
+	}
+	if (trim && ftruncate(LogFd, 0) != 0) {
+		return;
+	}
+	MainTid = int(syscall(SYS_gettid));
+	Heartbeat = NowMs();
+	const auto timer = new QTimer(QCoreApplication::instance());
+	QObject::connect(timer, &QTimer::timeout, timer, [] {
+		Heartbeat = NowMs();
+	});
+	timer->start(200);
+	std::thread(Watchdog).detach();
+	Log(
+		"start pid=%d session=%s desktop=%s display=%s wayland=%s",
+		int(getpid()),
+		Env("XDG_SESSION_TYPE"),
+		Env("XDG_CURRENT_DESKTOP"),
+		Env("DISPLAY"),
+		Env("WAYLAND_DISPLAY"));
+}
+
+} // namespace Diag
+
+#define HK_LOG(...) Diag::Log(__VA_ARGS__)
+
+#else // Q_OS_LINUX
+
+#define HK_LOG(...) ((void)0)
+
+#endif // Q_OS_LINUX
+
 void OpenHidden() {
+	HK_LOG("OpenHidden begin");
 	const auto window = Core::App().activePrimaryWindow();
 	if (!window) {
 		return;
@@ -105,6 +342,7 @@ void OpenHidden() {
 	}
 	window->activate();
 	ShowHiddenChats(controller);
+	HK_LOG("OpenHidden end");
 }
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
@@ -268,6 +506,11 @@ using UngrabKeyRequest = xcb_void_cookie_t(
 		}
 	};
 
+	HK_LOG(
+		"Register slot=%d mods=%u code=%u begin",
+		int(slot),
+		modifiers,
+		keycode);
 	auto &grab = Grabs()[int(slot)];
 	if (grab.keycode) {
 		ungrab(grab.modifiers, grab.keycode);
@@ -290,6 +533,7 @@ using UngrabKeyRequest = xcb_void_cookie_t(
 				xcb_keycode_t(keycode),
 				kGrabModeAsync,
 				kGrabModeAsync))) {
+			HK_LOG("Register: grab refused (taken by another program)");
 			ungrab(modifiers, keycode); // Taken by another program.
 			return false;
 		}
@@ -297,6 +541,7 @@ using UngrabKeyRequest = xcb_void_cookie_t(
 	grab.modifiers = modifiers;
 	grab.keycode = keycode;
 	grab.armedAt = QDateTime::currentMSecsSinceEpoch() + kArmDelayMs;
+	HK_LOG("Register ok");
 	return true;
 }
 
@@ -319,6 +564,12 @@ public:
 		if (event->event != event->root) {
 			return false; // Ordinary typing in one of our windows.
 		}
+		HK_LOG(
+			"root key %s detail=%u state=%u time=%u",
+			(type == XCB_KEY_PRESS) ? "press" : "release",
+			uint(event->detail),
+			uint(event->state),
+			uint(event->time));
 		for (auto i = 0; i != int(Slot::kCount); ++i) {
 			auto &grab = Grabs()[i];
 			if (!grab.keycode || grab.keycode != event->detail) {
@@ -334,12 +585,14 @@ public:
 				continue;
 			}
 			if (QDateTime::currentMSecsSinceEpoch() < grab.armedAt) {
+				HK_LOG("ignored: just registered");
 				return true; // Just registered, the keys are still held.
 			}
 			// Auto-repeat must not flip the switch over and over.
 			const auto repeat = grab.held
 				|| (grab.released && grab.released == event->time);
 			grab.held = true;
+			HK_LOG("hit slot=%d repeat=%d", i, repeat ? 1 : 0);
 			if (!repeat) {
 				const auto slot = Slot(i);
 				QTimer::singleShot(0, [=] {
@@ -519,6 +772,9 @@ void Start() {
 		return;
 	}
 	started = true;
+#ifdef Q_OS_LINUX
+	Diag::Start();
+#endif // Q_OS_LINUX
 #if defined Q_OS_WIN || defined Q_OS_LINUX
 	QCoreApplication::instance()->installNativeEventFilter(
 		new NativeFilter());
@@ -536,6 +792,7 @@ QString Title(Slot slot) {
 }
 
 void ShowOverlay(bool ghostOn) {
+	HK_LOG("ShowOverlay on=%d", ghostOn ? 1 : 0);
 #ifndef Q_OS_LINUX // Not safe with every X11 compositor.
 	static auto current = QPointer<Overlay>();
 	if (current) {
@@ -549,8 +806,11 @@ void ShowOverlay(bool ghostOn) {
 }
 
 void ToggleGhost() {
+	HK_LOG("ToggleGhost begin");
 	SetGhostAll(!GhostAll());
+	HK_LOG("ToggleGhost: flags set");
 	ShowOverlay(GhostAll());
+	HK_LOG("ToggleGhost end");
 }
 
 void CaptureBox(
@@ -575,6 +835,11 @@ void CaptureBox(
 		if (e->isAutoRepeat() || !weak) {
 			return;
 		}
+		HK_LOG(
+			"capture key=%d mods=%d scan=%u",
+			int(e->key()),
+			int(e->modifiers()),
+			uint(e->nativeScanCode()));
 		switch (e->key()) {
 		case Qt::Key_Control:
 		case Qt::Key_Shift:
