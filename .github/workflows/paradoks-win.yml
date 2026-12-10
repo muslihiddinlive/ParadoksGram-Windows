@@ -597,3 +597,5 @@ jobs:
           else
             curl -sS -o /dev/null "$api/sendMessage" -d chat_id="$CHAT_ID" --data-urlencode text="$caption" || true
           fi
+
+# trigger: rebuild dev at 040d6c6 (update-check fallback fix)
