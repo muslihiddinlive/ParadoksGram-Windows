@@ -517,12 +517,26 @@ void AddViewerAction(
 			return;
 		}
 		const auto name = current->filename();
-		const auto text = Extract(path, ExtOf(name));
-		if (text.trimmed().isEmpty()) {
-			show->showToast(u"Faylni o'qib bo'lmadi yoki bo'sh"_q);
+		// Reading an Office file starts tar.exe (up to 30 seconds per call),
+		// so it must not run on the main thread.
+		static auto busy = false;
+		if (busy) {
+			show->showToast(u"Boshqa fayl o'qilmoqda..."_q);
 			return;
 		}
-		ShowWindow(name, text);
+		busy = true;
+		show->showToast(u"Fayl o'qilmoqda..."_q);
+		crl::async([=] {
+			auto text = Extract(path, ExtOf(name));
+			crl::on_main([=, text = std::move(text)]() mutable {
+				busy = false;
+				if (text.trimmed().isEmpty()) {
+					show->showToast(u"Faylni o'qib bo'lmadi yoki bo'sh"_q);
+					return;
+				}
+				ShowWindow(name, text);
+			});
+		});
 	}, &st::menuIconShowAll);
 }
 

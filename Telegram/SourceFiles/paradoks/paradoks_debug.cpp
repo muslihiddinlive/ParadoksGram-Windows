@@ -45,12 +45,18 @@ void Log(const QString &text) {
 			}
 		}
 	}
-	auto file = QFile(Path());
-	if (!file.open(QIODevice::WriteOnly | QIODevice::Append)) {
-		return;
+	// Kept open: opening and closing the file for every line made each log
+	// call slow when an antivirus rescans the file on close.
+	static auto file = QFile();
+	if (!file.isOpen()) {
+		file.setFileName(Path());
+		if (!file.open(QIODevice::WriteOnly | QIODevice::Append)) {
+			return;
+		}
 	}
 	file.write((QDateTime::currentDateTime().toString(
 		u"MM-dd HH:mm:ss "_q) + text + '\n').toUtf8());
+	file.flush();
 }
 
 QString Tail(int maxBytes) {

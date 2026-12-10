@@ -34,6 +34,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <map>
 #include <set>
 
+#include <future>
+
 namespace Paradoks {
 namespace {
 
@@ -240,8 +242,8 @@ void EvictOldEditsIfNeeded(State &state) {
 	}
 }
 
-[[nodiscard]] State &Load() {
-	static auto state = [] {
+[[nodiscard]] State ReadState() {
+	{
 		auto result = State();
 		auto file = QFile(LogPath());
 		if (!file.open(QIODevice::ReadOnly)) {
@@ -294,20 +296,47 @@ void EvictOldEditsIfNeeded(State &state) {
 			}
 		}
 		return result;
-	}();
+	}
+}
+
+// The log is parsed line by line and grows forever. Reading it the first
+// time something asks for it froze the window, so it is started in the
+// background when the session is installed and Load() only waits for the
+// result if it is still being read.
+[[nodiscard]] std::shared_future<State> &PendingState() {
+	static auto future = std::async(
+		std::launch::async,
+		[] { return ReadState(); }).share();
+	return future;
+}
+
+[[nodiscard]] State &Load() {
+	static auto state = PendingState().get();
 	return state;
 }
 
 void Append(const QJsonObject &object) {
-	auto file = QFile(LogPath());
-	if (!file.open(QIODevice::WriteOnly | QIODevice::Append)) {
-		return;
+	// The log only grows and is written on the main thread for every deleted
+	// or edited message: reopening it each time freezes the UI when the disk
+	// or an antivirus is slow, so the handle stays open.
+	static auto file = QFile();
+	if (!file.isOpen()) {
+		file.setFileName(LogPath());
+		if (!file.open(QIODevice::WriteOnly | QIODevice::Append)) {
+			return;
+		}
 	}
-	file.write(QJsonDocument(object).toJson(QJsonDocument::Compact));
-	file.write("\n");
+	auto line = QJsonDocument(object).toJson(QJsonDocument::Compact);
+	line.append('\n');
+	file.write(line);
+	file.flush();
 }
 
 } // namespace
+
+void PreloadLog() {
+	PendingState();
+}
 
 bool KeepDeleted(not_null<HistoryItem*> item) {
 	if (!Enabled(Flag::KeepDeleted)
