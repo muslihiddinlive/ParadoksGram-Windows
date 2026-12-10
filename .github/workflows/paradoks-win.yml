@@ -17,6 +17,7 @@ on:
       - diagnostics
     paths:
       - 'Telegram/**'
+      - '.gitmodules'
       - '.github/workflows/paradoks-win.yml'
 
 permissions:
