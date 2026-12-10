@@ -119,6 +119,10 @@ jobs:
           files=(ParadoksGram-Windows-x64.zip)
           if [ -f ParadoksGram-Windows-x64.7z ]; then files+=(ParadoksGram-Windows-x64.7z); fi
           if [ -f ParadoksGram-Setup.exe ]; then files+=(ParadoksGram-Setup.exe); fi
+          # The updater's releases.atom fallback reads these when api.github.com is rate-limited (HTTP 403).
+          sha256sum ParadoksGram-Windows-x64.zip > ParadoksGram-Windows-x64.zip.sha256
+          files+=(ParadoksGram-Windows-x64.zip.sha256)
+          if [ -f ParadoksGram-Windows-x64.7z ]; then sha256sum ParadoksGram-Windows-x64.7z > ParadoksGram-Windows-x64.7z.sha256; files+=(ParadoksGram-Windows-x64.7z.sha256); fi
           SRC="$GITHUB_WORKSPACE/src"
           SYMS=""
           if [ -f ParadoksGram-Symbols.7z ]; then SYMS=ParadoksGram-Symbols.7z; fi
