@@ -424,33 +424,58 @@ void KeepMediaFor(not_null<HistoryItem*> item) {
 	const auto peer = item->history()->peer->id.value;
 	const auto id = item->id.bare;
 	const auto prefix = Prefix(peer, id);
-	QDir().mkpath(MediaFolder());
-	if (!FindByPrefix(MediaFolder(), prefix).isEmpty()) {
-		return;
+	const auto folder = MediaFolder();
+	const auto preFolder = PreFolder();
+	const auto document = media->document();
+	const auto photo = media->photo();
+	const auto hasDocument = (document != nullptr);
+	const auto hasPhoto = (photo != nullptr);
+
+	// Only calls into the data layer stay on the main thread. Scanning the
+	// media folder and copying files used to take seconds (big folder,
+	// antivirus) and froze the whole window for every deleted message.
+	const auto documentPath = document
+		? document->filepath(true)
+		: QString();
+	auto photoView = std::shared_ptr<Data::PhotoMedia>();
+	if (!document && photo) {
+		photoView = photo->activeMediaView();
+		if (photoView && !photoView->loaded()) {
+			photoView = nullptr;
+		}
 	}
-	const auto pre = FindByPrefix(PreFolder(), prefix);
-	if (!pre.isEmpty()) {
-		const auto copied = QFile::copy(
-			pre,
-			MediaFolder() + QFileInfo(pre).fileName());
-		Debug::Log(u"keep media %1_%2: from pre-save copy ok=%3"_q.arg(peer).arg(id).arg(copied));
-		return;
-	}
-	Debug::Log(u"keep media %1_%2: no pre-save copy, document=%3 photo=%4"_q.arg(peer).arg(id).arg(media->document() != nullptr).arg(media->photo() != nullptr));
-	if (const auto document = media->document()) {
-		const auto path = document->filepath(true);
-		if (path.isEmpty() || QFileInfo(path).size() > kMaxMediaSize) {
+	crl::async([=] {
+		QDir().mkpath(folder);
+		if (!FindByPrefix(folder, prefix).isEmpty()) {
 			return;
 		}
-		QFile::copy(
-			path,
-			MediaFolder() + prefix + SafeName(QFileInfo(path).fileName()));
-	} else if (const auto photo = media->photo()) {
-		const auto view = photo->activeMediaView();
-		if (view && view->loaded()) {
-			view->saveToFile(MediaFolder() + prefix + u"photo.jpg"_q);
+		const auto pre = FindByPrefix(preFolder, prefix);
+		if (!pre.isEmpty()) {
+			const auto copied = QFile::copy(
+				pre,
+				folder + QFileInfo(pre).fileName());
+			Debug::Log(u"keep media %1_%2: from pre-save copy ok=%3"_q.arg(peer).arg(id).arg(copied));
+			return;
 		}
-	}
+		Debug::Log(u"keep media %1_%2: no pre-save copy, document=%3 photo=%4"_q.arg(peer).arg(id).arg(hasDocument).arg(hasPhoto));
+		if (hasDocument) {
+			if (documentPath.isEmpty()
+				|| QFileInfo(documentPath).size() > kMaxMediaSize) {
+				return;
+			}
+			QFile::copy(
+				documentPath,
+				folder
+					+ prefix
+					+ SafeName(QFileInfo(documentPath).fileName()));
+		} else if (photoView) {
+			// Saving a photo goes through the data layer, so it is done
+			// back on the main thread.
+			crl::on_main([=] {
+				photoView->saveToFile(folder + prefix + u"photo.jpg"_q);
+			});
+		}
+	});
 }
 
 QString SavedMediaPath(not_null<const HistoryItem*> item) {

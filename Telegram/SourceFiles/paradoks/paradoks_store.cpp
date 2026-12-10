@@ -178,12 +178,20 @@ struct State {
 }
 
 void Append(const QJsonObject &object) {
-	auto file = QFile(LogPath());
-	if (!file.open(QIODevice::WriteOnly | QIODevice::Append)) {
-		return;
+	// The log only grows and is written on the main thread for every deleted
+	// or edited message: reopening it each time freezes the UI when the disk
+	// or an antivirus is slow, so the handle stays open.
+	static auto file = QFile();
+	if (!file.isOpen()) {
+		file.setFileName(LogPath());
+		if (!file.open(QIODevice::WriteOnly | QIODevice::Append)) {
+			return;
+		}
 	}
-	file.write(QJsonDocument(object).toJson(QJsonDocument::Compact));
-	file.write("\n");
+	auto line = QJsonDocument(object).toJson(QJsonDocument::Compact);
+	line.append('\n');
+	file.write(line);
+	file.flush();
 }
 
 } // namespace
