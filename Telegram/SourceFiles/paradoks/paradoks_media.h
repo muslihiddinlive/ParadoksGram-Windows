@@ -9,6 +9,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "data/data_file_origin.h"
 
+#include <QtCore/QStringList>
+
 class HistoryItem;
 
 namespace Main {
@@ -36,6 +38,15 @@ void NotifyDeleted(not_null<HistoryItem*> item);
 // Permanent copy of the media of a deleted message (empty if none).
 [[nodiscard]] QString SavedMediaPath(not_null<const HistoryItem*> item);
 [[nodiscard]] QString SavedMediaPath(uint64 peer, int64 id);
+
+// For lists that look up many messages at once: list the media folder
+// a single time and search that listing, instead of scanning the disk for
+// every row.
+[[nodiscard]] QStringList SavedMediaFiles();
+[[nodiscard]] QString SavedMediaIn(
+	const QStringList &files,
+	uint64 peer,
+	int64 id);
 // Message of the "deleted media database" that holds a copy (peer, id).
 [[nodiscard]] std::optional<std::pair<uint64, int64>> DbCopyFor(
 	uint64 peer,
