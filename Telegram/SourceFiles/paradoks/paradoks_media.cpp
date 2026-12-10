@@ -465,7 +465,7 @@ void InstallForSession(not_null<Main::Session*> session) {
 
 	static auto cleaned = false;
 	if (!std::exchange(cleaned, true)) {
-		crl::on_main([] { CleanupMedia(); });
+		crl::async([] { CleanupMedia(); });
 	}
 }
 
