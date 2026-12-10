@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #pragma once
 
 class History;
+class HistoryItem;
 
 namespace Main {
 class Session;
@@ -21,6 +22,10 @@ namespace Paradoks::Ghost {
 [[nodiscard]] bool Stories();
 
 void MarkReadNow(not_null<History*> history);
+
+// Reacting to a message means it was seen: while ghost "read" holds ordinary
+// reads back, a reaction to an incoming message sends the read up to it.
+void MarkReadThrough(not_null<HistoryItem*> item);
 
 // While ghost "online" is active the "offline" status is sent only once
 // (so "last seen" stays frozen) instead of at every status refresh.
