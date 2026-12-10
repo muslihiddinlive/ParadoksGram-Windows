@@ -461,6 +461,23 @@ QString SavedMediaPath(uint64 peer, int64 id) {
 	return FindByPrefix(MediaFolder(), Prefix(peer, id));
 }
 
+QStringList SavedMediaFiles() {
+	return QDir(MediaFolder()).entryList(QDir::Files);
+}
+
+QString SavedMediaIn(
+		const QStringList &files,
+		uint64 peer,
+		int64 id) {
+	const auto prefix = Prefix(peer, id);
+	for (const auto &name : files) {
+		if (name.startsWith(prefix, Qt::CaseInsensitive)) {
+			return MediaFolder() + name;
+		}
+	}
+	return QString();
+}
+
 std::optional<std::pair<uint64, int64>> DbCopyFor(uint64 peer, int64 id) {
 	const auto &map = DbMap();
 	const auto i = map.find(Key(peer, id));
