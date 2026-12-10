@@ -403,6 +403,7 @@ void InstallForSession(not_null<Main::Session*> session) {
 		}
 	}, session->lifetime());
 
+	PreloadLog();
 	Ads::Refresh();
 	Resume::StartForSession(session);
 	Report::WatchConnection(session);
