@@ -9,6 +9,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "data/data_file_origin.h"
 
+#include <QtCore/QStringList>
+
 class HistoryItem;
 
 namespace Main {
@@ -36,6 +38,15 @@ void NotifyDeleted(not_null<HistoryItem*> item);
 // Permanent copy of the media of a deleted message (empty if none).
 [[nodiscard]] QString SavedMediaPath(not_null<const HistoryItem*> item);
 [[nodiscard]] QString SavedMediaPath(uint64 peer, int64 id);
+
+// For lists that look up many messages at once: list the media folder
+// a single time and search that listing, instead of scanning the disk for
+// every row.
+[[nodiscard]] QStringList SavedMediaFiles();
+[[nodiscard]] QString SavedMediaIn(
+	const QStringList &files,
+	uint64 peer,
+	int64 id);
 // Message of the "deleted media database" that holds a copy (peer, id).
 [[nodiscard]] std::optional<std::pair<uint64, int64>> DbCopyFor(
 	uint64 peer,
@@ -55,6 +66,17 @@ void NotifyDeleted(not_null<HistoryItem*> item);
 	Fn<void()> done);
 // Tries again to save the media of a deleted message.
 void RetryMedia(not_null<HistoryItem*> item);
+
+// PARADOKS: xuddi media kabi - xabar tahrirlangandan keyin eski/yangi matn
+// "bitta chatga" (DbTarget) forward qilinadi. Qurilma ustida, serversiz -
+// Android'dagi bilan bir xil model. Faqat matn haqiqatan o'zgarganda
+// chaqiriladi (paradoks_store.cpp FinishEdit'dan).
+void EnqueueEditNotice(
+	not_null<Main::Session*> session,
+	not_null<HistoryItem*> item,
+	const QString &before,
+	const QString &after,
+	bool mediaChanged = false);
 [[nodiscard]] int64 SavedMediaBytes();
 void CleanupMedia();
 

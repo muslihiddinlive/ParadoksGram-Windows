@@ -13,6 +13,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "paradoks/paradoks_icon.h"
 #include "paradoks/paradoks_privacy.h"
 #include "paradoks/paradoks_store.h"
+#include "paradoks/paradoks_backend.h"
 #include "paradoks/paradoks_backup.h"
 #include "paradoks/paradoks_clone.h"
 #include "paradoks/paradoks_report.h"
@@ -321,15 +322,12 @@ not_null<Settings::Button*> AddValueRow(
 	case Flag::KeepDeleted: return &st::menuIconRestore;
 	case Flag::KeepDeletedMedia: return &st::menuIconPhoto;
 	case Flag::TrackEdits: return &st::menuIconEdit;
-	case Flag::HideSponsored: return &st::menuIconAntispam;
 	case Flag::NotifyDeleted: return &st::menuIconNotifications;
 	case Flag::PreSaveMedia: return &st::menuIconDownload;
 	case Flag::RestoreBackupMedia: return &st::menuIconRestore;
 	case Flag::RecordStreams: return &st::menuIconVideoChat;
-	case Flag::OwnAds: return &st::menuIconEarn;
 	case Flag::FinishDownloads: return &st::menuIconDownload;
 	case Flag::ErrorReports: return &st::menuIconReport;
-	case Flag::AdOnInteraction: return &st::menuIconReactions;
 	case Flag::HiddenInSearch: return &st::menuIconSearch;
 	case Flag::WebDevTools: return &st::menuIconExperimental;
 	case Flag::StripMetadata: return &st::menuIconStealth;
@@ -823,6 +821,9 @@ void RadarBox(
 	state->rebuild = [=] {
 		list->clear();
 		const auto entries = DeletedList();
+		// One listing of the media folder for all cards: scanning the disk
+		// for every card froze the window when the folder was big.
+		const auto savedFiles = SavedMediaFiles();
 		auto shown = 0;
 		for (auto i = int(entries.size()) - 1;
 			i >= 0 && shown < kRadarLimit;
@@ -834,7 +835,7 @@ void RadarBox(
 				continue;
 			}
 			const auto saved = entry.hasMedia
-				? SavedMediaPath(entry.peer, entry.id)
+				? SavedMediaIn(savedFiles, entry.peer, entry.id)
 				: QString();
 			const auto copy = entry.hasMedia
 				? DbCopyFor(entry.peer, entry.id)
@@ -1171,6 +1172,122 @@ void AddBackupSection(
 		"Yuboruvchi o'chirsa ham nusxa qoladi. Faqat shaxsiy chat va "
 		"guruhlardagi, forward taqiqlanmagan xabarlar yuboriladi."_q);
 
+	AddSection(container, u"Server orqali zaxira (istalgan qurilmadan)"_q);
+	const auto backendUrlLabel = box->lifetime().make_state<
+		rpl::variable<QString>>(
+			Backend::Url().isEmpty()
+				? u"Server manzili: kiritilmagan"_q
+				: u"Server manzili: "_q + Backend::Url());
+	const auto backendUrlButton = AddRow(
+		box,
+		backendUrlLabel->value(),
+		&st::menuIconChannel);
+	backendUrlButton->setClickedCallback([=] {
+		controller->show(Box([=](not_null<Ui::GenericBox*> inner) {
+			inner->setTitle(rpl::single(u"Server manzili"_q));
+			const auto input = inner->addRow(
+				object_ptr<Ui::InputField>(
+					inner,
+					st::defaultInputField,
+					Ui::InputField::Mode::SingleLine,
+					rpl::single(u"https://sizning-app.onrender.com"_q)),
+				st::boxRowPadding);
+			input->setText(Backend::Url());
+			inner->addButton(rpl::single(u"Saqlash"_q), [=] {
+				Backend::SetUrl(input->getLastText());
+				*backendUrlLabel = Backend::Url().isEmpty()
+					? u"Server manzili: kiritilmagan"_q
+					: u"Server manzili: "_q + Backend::Url();
+				inner->closeBox();
+			});
+			inner->addButton(tr::lng_cancel(), [=] { inner->closeBox(); });
+		}));
+	});
+
+	const auto backendStatusLabel = box->lifetime().make_state<
+		rpl::variable<QString>>(
+			Backend::Connected(session)
+				? u"Holat: ulangan"_q
+				: u"Holat: ulanmagan"_q);
+	const auto backendStatusButton = AddRow(
+		box,
+		backendStatusLabel->value(),
+		&st::menuIconChannel);
+	backendStatusButton->setClickedCallback([=] {
+		Backend::CheckStatus(session, [=](bool connected) {
+			*backendStatusLabel = connected
+				? u"Holat: ulangan"_q
+				: u"Holat: ulanmagan"_q;
+		});
+	});
+
+	const auto connectButton = AddRow(
+		box,
+		rpl::single(u"Serverga ulash"_q),
+		&st::menuIconChannel);
+	connectButton->setClickedCallback([=] {
+		const auto target = DbTarget(session);
+		if (!target) {
+			*backendStatusLabel = u"Avval yuqorida \"Media bazasi\" chatini tanlang"_q;
+			return;
+		}
+		*backendStatusLabel = u"Ulanmoqda..."_q;
+		Backend::Connect(
+			session,
+			target,
+			[=](QString status) { *backendStatusLabel = status; },
+			[=] { *backendStatusLabel = u"Holat: ulangan"_q; },
+			[=] {
+				controller->show(Box([=](not_null<Ui::GenericBox*> inner) {
+					inner->setTitle(rpl::single(u"Bulut parol"_q));
+					// PARADOKS: Ui::PasswordInput CI'da addRow bilan mos
+					// kelmadi (konstruktor/shablon muammosi) - xavfsizroq va
+					// kafolatlangan ishlaydigan Ui::InputField'ga o'tamiz.
+					// Matn yashirilmaydi, lekin bu faqat shu bir martalik
+					// parolni yuborish uchun ishlatiladigan vaqtinchalik box.
+					const auto input = inner->addRow(
+						object_ptr<Ui::InputField>(
+							inner,
+							st::defaultInputField,
+							Ui::InputField::Mode::SingleLine,
+							rpl::single(u"Parol"_q)),
+						st::boxRowPadding);
+					inner->addButton(rpl::single(u"Yuborish"_q), [=] {
+						const auto password = input->getLastText();
+						Backend::SubmitPassword(
+							session,
+							password,
+							[=] { *backendStatusLabel = u"Holat: ulangan"_q; },
+							[=](QString error) {
+								*backendStatusLabel = error;
+							});
+						inner->closeBox();
+					});
+					inner->addButton(tr::lng_cancel(), [=] { inner->closeBox(); });
+				}));
+			},
+			[=](QString error) { *backendStatusLabel = error; });
+	});
+
+	const auto disconnectButton = AddRow(
+		box,
+		rpl::single(u"Serverdan uzish"_q),
+		&st::menuIconDelete);
+	disconnectButton->setClickedCallback([=] {
+		Backend::Disconnect(session, [=](bool ok) {
+			*backendStatusLabel = u"Holat: ulanmagan"_q;
+		});
+	});
+	AddText(
+		box,
+		u"Bu - serverda (siz deploy qilgan \"ParadoksGram Media Backend\"), "
+		"akkauntga bog'langan, qurilmadan mustaqil sessiya orqali ishlaydi: "
+		"xabarlar (matnli va mediali) tanlangan \"Media bazasi\" chatiga "
+		"ilova/qurilma o'chiq bo'lsa ham forward qilinadi, va o'chirilgan "
+		"xabarlar istalgan qurilmadan (boshqasidan login qilingan bo'lsa "
+		"ham) tiklanadi - chunki moslashtirish xaritasi shu serverda "
+		"saqlanadi, faqat shu qurilmada emas."_q);
+
 	AddSection(container, u"Diagnostika"_q);
 	const auto logButton = AddRow(box, rpl::single(u"Diagnostika jurnalini nusxalash"_q), &st::menuIconCopy);
 	logButton->setClickedCallback([=] {
@@ -1236,504 +1353,532 @@ void AddBackupSection(
 
 } // namespace
 
+QString CategoryTitle(Category category) {
+	switch (category) {
+	case Category::All: return u"Barcha sozlamalar"_q;
+	case Category::Main: return u"ParadoksGram"_q;
+	case Category::General: return u"Umumiy"_q;
+	case Category::Ghost: return u"Ghost mode"_q;
+	case Category::Look: return u"Ko'rinish"_q;
+	case Category::Download: return u"Yuklash"_q;
+	case Category::Privacy: return u"Maxfiylik va xabarlar"_q;
+	case Category::Backup: return u"Saqlash va zaxira"_q;
+	case Category::Developer: return u"Dasturchilar uchun"_q;
+	}
+	return QString();
+}
+
 void BuildSettings(
 		not_null<Ui::VerticalLayout*> container,
-		not_null<Window::SessionController*> controller) {
+		not_null<Window::SessionController*> controller,
+		Category category) {
 	const auto box = container;
+	const auto all = (category == Category::All);
+	const auto want = [&](Category value) {
+		return all || (category == value);
+	};
 	LastWasDivider = true;
 	const auto registry = std::make_shared<SearchRegistry>();
 	CurrentSearch = registry.get();
-	const auto searchField = container->add(
-		object_ptr<Ui::InputField>(
-			container,
-			st::defaultInputField,
-			rpl::single(u"Funksiyani qidirish (nomi yoki tavsifi)..."_q)),
-		st::boxRowPadding);
-	AddHero(container);
+	Ui::InputField *searchField = nullptr;
+	if (all) {
+		searchField = container->add(
+			object_ptr<Ui::InputField>(
+				container,
+				st::defaultInputField,
+				rpl::single(u"Funksiyani qidirish (nomi yoki tavsifi)..."_q)),
+			st::boxRowPadding);
+	}
+	if (all || category == Category::Main) {
+		AddHero(container);
 
-	const auto updateTitle = [] {
-		const auto available = Update::AvailableBuild();
-		return (available > 0)
-			? u"Yangi versiya bor. Yangilash"_q
-			: (Update::InstalledBuild() > 0)
-			? u"Yangi versiya tayyor. Qayta ochish"_q
-			: (Update::CurrentBuild() > 0)
-			? u"Yangilanishni tekshirish (hozir: %1)"_q.arg(
-				Update::CurrentVersion())
-			: u"Yangilanish (mahalliy build, o'chiq)"_q;
-	};
-	const auto updateLabel = std::make_shared<rpl::variable<QString>>(
-		updateTitle());
-	const auto update = AddValueRow(box, updateLabel->value(), &st::menuIconDownload);
-	update->setClickedCallback([=] {
-		if (Update::AvailableBuild() > 0) {
-			Update::ShowBox(controller);
-			return;
-		} else if (Update::InstalledBuild() > 0) {
-			Core::Restart();
-			return;
-		}
-		Update::Check([=](Update::Result result) {
-			*updateLabel = updateTitle();
-			if (result == Update::Result::Newer) {
+		const auto updateTitle = [] {
+			const auto available = Update::AvailableBuild();
+			return (available > 0)
+				? u"Yangi versiya bor. Yangilash"_q
+				: (Update::InstalledBuild() > 0)
+				? u"Yangi versiya tayyor. Qayta ochish"_q
+				: (Update::CurrentBuild() > 0)
+				? u"Yangilanishni tekshirish: %1"_q.arg(
+					Update::CurrentVersion())
+				: u"Yangilanish (mahalliy build, o'chiq)"_q;
+		};
+		const auto updateLabel = std::make_shared<rpl::variable<QString>>(
+			updateTitle());
+		const auto update = AddValueRow(box, updateLabel->value(), &st::menuIconDownload);
+		update->setClickedCallback([=] {
+			if (Update::AvailableBuild() > 0) {
 				Update::ShowBox(controller);
-			} else if (result == Update::Result::Latest) {
-				controller->showToast(u"Eng yangi versiyadasiz"_q);
-			} else {
-				controller->showToast(
-					u"Tekshirib bo'lmadi. Birozdan keyin qayta urinib ko'ring"_q);
+				return;
+			} else if (Update::InstalledBuild() > 0) {
+				Core::Restart();
+				return;
 			}
+			Update::Check([=](Update::Result result) {
+				*updateLabel = updateTitle();
+				if (result == Update::Result::Newer) {
+					Update::ShowBox(controller);
+				} else if (result == Update::Result::Latest) {
+					controller->showToast(u"Eng yangi versiyadasiz"_q);
+				} else {
+					controller->showToast(
+						u"Tekshirib bo'lmadi. Birozdan keyin qayta urinib ko'ring"_q);
+				}
+			});
 		});
-	});
-	const auto betaTitle = [] {
-		return u"Beta versiyalarini sinash: "_q
-			+ (Update::BetaChannel() ? u"yoqilgan"_q : u"o'chiq"_q);
-	};
-	const auto betaLabel = std::make_shared<rpl::variable<QString>>(
-		betaTitle());
-	const auto betaButton = AddValueRow(
-		box,
-		betaLabel->value(),
-		&st::menuIconDownload);
-	betaButton->setClickedCallback([=] {
-		Update::SetBetaChannel(!Update::BetaChannel());
-		*betaLabel = betaTitle();
-		controller->showToast(Update::BetaChannel()
-			? u"Beta yoqildi: sinov build'lari tekshirilmoqda"_q
-			: u"Beta o'chirildi: faqat barqaror versiyalar"_q);
-		Update::Check(nullptr);
-	});
-	Update::ProgressValue(
-	) | rpl::on_next([=] {
-		*updateLabel = updateTitle();
-	}, update->lifetime());
-	if (Update::AutoInstallSupported()) {
-		const auto autoUpdate = AddRow(
+		const auto betaTitle = [] {
+			return u"Beta versiyalarini sinash: "_q
+				+ (Update::BetaChannel() ? u"yoqilgan"_q : u"o'chiq"_q);
+		};
+		const auto betaLabel = std::make_shared<rpl::variable<QString>>(
+			betaTitle());
+		const auto betaButton = AddValueRow(
 			box,
-			rpl::single(u"Avtomatik yangilanish"_q),
+			betaLabel->value(),
 			&st::menuIconDownload);
-		autoUpdate->toggleOn(
-			rpl::single(Update::AutoInstall())
+		betaButton->setClickedCallback([=] {
+			Update::SetBetaChannel(!Update::BetaChannel());
+			*betaLabel = betaTitle();
+			controller->showToast(Update::BetaChannel()
+				? u"Beta yoqildi: sinov build'lari tekshirilmoqda"_q
+				: u"Beta o'chirildi: faqat barqaror versiyalar"_q);
+			Update::Check(nullptr);
+		});
+		Update::ProgressValue(
+		) | rpl::on_next([=] {
+			*updateLabel = updateTitle();
+		}, update->lifetime());
+		if (Update::AutoInstallSupported()) {
+			const auto autoUpdate = AddRow(
+				box,
+				rpl::single(u"Avtomatik yangilanish"_q),
+				&st::menuIconDownload);
+			autoUpdate->toggleOn(
+				rpl::single(Update::AutoInstall())
+			)->toggledValue() | rpl::on_next([=](bool value) {
+				if (value != Update::AutoInstall()) {
+					Update::SetAutoInstall(value);
+				}
+			}, autoUpdate->lifetime());
+			AddText(
+				box,
+				u"Yangi versiya fonda yuklab o'rnatiladi, ilova yopilmaydi. "
+				"U keyingi ochilishda ishga tushadi yoki chatlar ro'yxati "
+				"pastidagi \"qayta oching\" tugmasini bosing."_q);
+		}
+	}
+	if (want(Category::General)) {
+		AddSection(container, u"Umumiy"_q);
+		AddToggle(box, Flag::ShowId, u"ID ni ko'rsatish"_q);
+		AddToggle(
+			box,
+			Flag::KeepDeleted,
+			u"O'chirilgan xabarlarni saqlash"_q);
+		AddToggle(
+			box,
+			Flag::KeepDeletedMedia,
+			u"O'chirilgan media'ni saqlash"_q);
+		AddToggle(box, Flag::TrackEdits, u"Tahrirlar tarixini saqlash"_q);
+
+	}
+	if (want(Category::Developer)) {
+		AddSection(container, u"Mini-app dasturchilari uchun"_q);
+		const auto devPanel = AddRow(
+			box,
+			rpl::single(u"Dasturchi paneli"_q),
+			&st::menuIconExperimental);
+		devPanel->setClickedCallback([=] {
+			WebDev::Open();
+		});
+		const auto devTools = AddRow(
+			box,
+			rpl::single(u"WebView DevTools (konsol, tarmoq)"_q),
+			IconForFlag(Flag::WebDevTools));
+		devTools->toggleOn(
+			rpl::single(Enabled(Flag::WebDevTools))
 		)->toggledValue() | rpl::on_next([=](bool value) {
-			if (value != Update::AutoInstall()) {
-				Update::SetAutoInstall(value);
-			}
-		}, autoUpdate->lifetime());
+			WebDev::SetDevTools(value);
+		}, devTools->lifetime());
 		AddText(
 			box,
-			u"Yangi versiya fonda yuklab o'rnatiladi, ilova yopilmaydi. "
-			"U keyingi ochilishda ishga tushadi yoki chatlar ro'yxati "
-			"pastidagi \"qayta oching\" tugmasini bosing."_q);
+			u"Dasturchi paneli: mini-app va Telegram o'rtasidagi barcha "
+			"chaqiruvlar jurnali (MainButton, showPopup, openInvoice va "
+			"boshqalar) hamda ochilgan mini-appning initData'si. DevTools "
+			"yoqilsa, yangi ochilgan mini-appda o'ng tugma \u2192 Inspect "
+			"(yoki F12) Chrome DevTools'ni ochadi: Console, Network, Elements."_q);
+
 	}
-	AddSection(container, u"Umumiy"_q);
-	AddToggle(box, Flag::ShowId, u"ID ni ko'rsatish"_q);
-	AddToggle(
-		box,
-		Flag::KeepDeleted,
-		u"O'chirilgan xabarlarni saqlash"_q);
-	AddToggle(
-		box,
-		Flag::KeepDeletedMedia,
-		u"O'chirilgan media'ni saqlash"_q);
-	AddToggle(box, Flag::TrackEdits, u"Tahrirlar tarixini saqlash"_q);
-	AddToggle(
-		box,
-		Flag::HideSponsored,
-		u"Reklamani yashirish (kanal va botlar)"_q);
-	AddToggle(
-		box,
-		Flag::OwnAds,
-		u"ParadoksGram reklamasi (reklama yashirilganda)"_q);
-	AddToggle(
-		box,
-		Flag::AdOnInteraction,
-		u"Reaksiya bosilganda reklama ko'rsatish"_q);
-	AddText(
-		box,
-		u"Telegram homiylik xabarlari yashirilganda kanal oxirida yoki bot "
-		"chati tepasida ParadoksGram'ning o'z reklamasi ko'rinishi mumkin. "
-		"Server manzili ilovada emas, GitHub build'ida beriladi (ADS_SERVER_URL). "
-		"Serverga faqat reklama raqami, hodisa turi (ko'rildi / bosildi) va "
-		"tasodifiy anonim raqam yuboriladi, Telegram ma'lumotlaringiz emas."_q);
+	if (want(Category::Backup)) {
+		AddBackupSection(box, controller);
 
-	AddSection(container, u"Mini-app dasturchilari uchun"_q);
-	const auto devPanel = AddRow(
-		box,
-		rpl::single(u"Dasturchi paneli"_q),
-		&st::menuIconExperimental);
-	devPanel->setClickedCallback([=] {
-		WebDev::Open();
-	});
-	const auto devTools = AddRow(
-		box,
-		rpl::single(u"WebView DevTools (konsol, tarmoq)"_q),
-		IconForFlag(Flag::WebDevTools));
-	devTools->toggleOn(
-		rpl::single(Enabled(Flag::WebDevTools))
-	)->toggledValue() | rpl::on_next([=](bool value) {
-		WebDev::SetDevTools(value);
-	}, devTools->lifetime());
-	AddText(
-		box,
-		u"Dasturchi paneli: mini-app va Telegram o'rtasidagi barcha "
-		"chaqiruvlar jurnali (MainButton, showPopup, openInvoice va "
-		"boshqalar) hamda ochilgan mini-appning initData'si. DevTools "
-		"yoqilsa, yangi ochilgan mini-appda o'ng tugma \u2192 Inspect "
-		"(yoki F12) Chrome DevTools'ni ochadi: Console, Network, Elements."_q);
+	}
+	if (want(Category::Ghost)) {
+		AddSection(container, u"Ghost mode"_q);
+		const auto master = AddRow(box, rpl::single(u"Ghost mode (hammasi birga)"_q), &st::menuIconGhost);
+		master->toggleOn(
+			GhostAllValue()
+		)->toggledChanges(
+		) | rpl::filter([=](bool on) {
+			return (on != GhostAll());
+		}) | rpl::on_next([=](bool on) {
+			SetGhostAll(on);
+		}, master->lifetime());
+		AddShortcutRow(box, Hotkey::Slot::Ghost, u"Ghost shortcut"_q);
+		AddText(
+			box,
+			u"Yoki alohida yoqing:"_q);
+		AddToggle(box, Flag::GhostRead, u"O'qilgan belgisini yashirish"_q);
+		AddToggle(box, Flag::GhostTyping, u"\"Yozyapti...\" ni yashirish"_q);
+		AddToggle(box, Flag::GhostOnline, u"Online holatini yashirish"_q);
+		AddToggle(box, Flag::GhostStories, u"Story ko'rganimni yashirish"_q);
+		AddToggle(
+			box,
+			Flag::GhostSchedule,
+			u"Jadval bo'yicha ishlash"_q);
+		const auto schedule = box->lifetime().make_state<
+			rpl::variable<QString>>(
+				u"Boshlanish vaqti: "_q + MinutesText(GhostScheduleStart()));
+		const auto scheduleEnd = box->lifetime().make_state<
+			rpl::variable<QString>>(
+				u"Tugash vaqti: "_q + MinutesText(GhostScheduleEnd()));
+		const auto startButton = AddValueRow(box, schedule->value(), &st::menuIconSchedule);
+		startButton->setClickedCallback([=] {
+			controller->show(Box(
+				TimeBox,
+				u"Boshlanish vaqti"_q,
+				GhostScheduleStart(),
+				Fn<void(int)>([=](int minutes) {
+					SetGhostSchedule(minutes, GhostScheduleEnd());
+					*schedule = u"Boshlanish vaqti: "_q + MinutesText(minutes);
+				})));
+		});
+		const auto endButton = AddValueRow(box, scheduleEnd->value(), &st::menuIconSchedule);
+		endButton->setClickedCallback([=] {
+			controller->show(Box(
+				TimeBox,
+				u"Tugash vaqti"_q,
+				GhostScheduleEnd(),
+				Fn<void(int)>([=](int minutes) {
+					SetGhostSchedule(GhostScheduleStart(), minutes);
+					*scheduleEnd = u"Tugash vaqti: "_q + MinutesText(minutes);
+				})));
+		});
 
-	AddBackupSection(box, controller);
+	}
+	if (want(Category::Look)) {
+		AddSection(container, u"Ilova ikonkasi"_q);
+		const auto iconButton = AddRow(box, rpl::single(u"Ikonkani almashtirish"_q), &st::menuIconPalette);
+		iconButton->setClickedCallback([=] {
+			controller->show(Box(Paradoks::AppIcon::PickerBox));
+		});
 
-	AddSection(container, u"Ghost mode"_q);
-	const auto master = AddRow(box, rpl::single(u"Ghost mode (hammasi birga)"_q), &st::menuIconGhost);
-	master->toggleOn(
-		GhostAllValue()
-	)->toggledChanges(
-	) | rpl::filter([=](bool on) {
-		return (on != GhostAll());
-	}) | rpl::on_next([=](bool on) {
-		SetGhostAll(on);
-	}, master->lifetime());
-	AddShortcutRow(box, Hotkey::Slot::Ghost, u"Ghost shortcut"_q);
-	AddText(
-		box,
-		u"Yoki alohida yoqing:"_q);
-	AddToggle(box, Flag::GhostRead, u"O'qilgan belgisini yashirish"_q);
-	AddToggle(box, Flag::GhostTyping, u"\"Yozyapti...\" ni yashirish"_q);
-	AddToggle(box, Flag::GhostOnline, u"Online holatini yashirish"_q);
-	AddToggle(box, Flag::GhostStories, u"Story ko'rganimni yashirish"_q);
-	AddToggle(
-		box,
-		Flag::GhostSchedule,
-		u"Jadval bo'yicha ishlash"_q);
-	const auto schedule = box->lifetime().make_state<
-		rpl::variable<QString>>(
-			u"Boshlanish vaqti: "_q + MinutesText(GhostScheduleStart()));
-	const auto scheduleEnd = box->lifetime().make_state<
-		rpl::variable<QString>>(
-			u"Tugash vaqti: "_q + MinutesText(GhostScheduleEnd()));
-	const auto startButton = AddValueRow(box, schedule->value(), &st::menuIconSchedule);
-	startButton->setClickedCallback([=] {
-		controller->show(Box(
-			TimeBox,
-			u"Boshlanish vaqti"_q,
-			GhostScheduleStart(),
-			Fn<void(int)>([=](int minutes) {
-				SetGhostSchedule(minutes, GhostScheduleEnd());
-				*schedule = u"Boshlanish vaqti: "_q + MinutesText(minutes);
-			})));
-	});
-	const auto endButton = AddValueRow(box, scheduleEnd->value(), &st::menuIconSchedule);
-	endButton->setClickedCallback([=] {
-		controller->show(Box(
-			TimeBox,
-			u"Tugash vaqti"_q,
-			GhostScheduleEnd(),
-			Fn<void(int)>([=](int minutes) {
-				SetGhostSchedule(GhostScheduleStart(), minutes);
-				*scheduleEnd = u"Tugash vaqti: "_q + MinutesText(minutes);
-			})));
-	});
-
-	AddSection(container, u"Ilova ikonkasi"_q);
-	const auto iconButton = AddRow(box, rpl::single(u"Ikonkani almashtirish"_q), &st::menuIconPalette);
-	iconButton->setClickedCallback([=] {
-		controller->show(Box(Paradoks::AppIcon::PickerBox));
-	});
-
-	AddSection(container, u"Yuklash tezligi"_q);
-	const auto speedLabel = box->lifetime().make_state<
-		rpl::variable<QString>>(SpeedLabel());
-	const auto speedButton = AddValueRow(box, speedLabel->value(), &st::menuIconNetwork);
-	speedButton->setClickedCallback([=] {
-		ResetDownloadPeak();
-		*speedLabel = SpeedLabel();
-	});
-	const auto speedTimer = box->lifetime().make_state<base::Timer>([=] {
-		*speedLabel = SpeedLabel();
-	});
-	speedTimer->callEach(500);
-	AddText(
-		box,
-		u"Telegram'dan fayl yuklab olinayotganda tezlik shu yerda "
-		"ko'rinadi. Eng yuqori qiymatni nolga tushirish uchun bosing."_q);
-	const auto modeTitle = [] {
-		const auto mode = DownloadMode();
-		return u"Yuklash rejimi: "_q
-			+ ((mode == 3)
-				? u"avto"_q
-				: (mode == 1)
-				? u"tez"_q
-				: (mode == 2)
-				? u"sekin internet uchun"_q
-				: u"oddiy"_q);
-	};
-	const auto modeLabel = box->lifetime().make_state<
-		rpl::variable<QString>>(modeTitle());
-	const auto modeButton = AddValueRow(box, modeLabel->value(), &st::menuIconDownload);
-	modeButton->setClickedCallback([=] {
-		static const auto options = std::vector<QString>{
-			u"Oddiy (4 dan 16 gacha oqim)"_q,
-			u"Tez (8 dan 24 gacha oqim, yaxshi internet uchun)"_q,
-			u"Sekin internet (8 dan 32 gacha oqim, har oqimda kamroq "
-				"bo'lak)"_q,
-			u"Avto (tezlikka qarab o'zi tanlaydi)"_q,
+	}
+	if (want(Category::Download)) {
+		AddSection(container, u"Yuklash tezligi"_q);
+		const auto speedLabel = box->lifetime().make_state<
+			rpl::variable<QString>>(SpeedLabel());
+		const auto speedButton = AddValueRow(box, speedLabel->value(), &st::menuIconNetwork);
+		speedButton->setClickedCallback([=] {
+			ResetDownloadPeak();
+			*speedLabel = SpeedLabel();
+		});
+		const auto speedTimer = box->lifetime().make_state<base::Timer>([=] {
+			*speedLabel = SpeedLabel();
+		});
+		speedTimer->callEach(500);
+		AddText(
+			box,
+			u"Telegram'dan fayl yuklab olinayotganda tezlik shu yerda "
+			"ko'rinadi. Eng yuqori qiymatni nolga tushirish uchun bosing."_q);
+		const auto modeTitle = [] {
+			const auto mode = DownloadMode();
+			return u"Yuklash rejimi: "_q
+				+ ((mode == 3)
+					? u"avto"_q
+					: (mode == 1)
+					? u"tez"_q
+					: (mode == 2)
+					? u"sekin internet uchun"_q
+					: u"oddiy"_q);
 		};
-		controller->show(Box(SingleChoiceBox, SingleChoiceBoxArgs{
-			.title = rpl::single(u"Yuklash rejimi"_q),
-			.options = options,
-			.initialSelection = DownloadMode(),
-			.callback = Fn<void(int)>([=](int value) {
-				SetDownloadMode(value);
-				*modeLabel = modeTitle();
-			}),
-		}));
-	});
-	AddText(
-		box,
-		u"Fayl yuklash bir necha oqim (ulanish) orqali parallel ketadi. "
-		"Internet sekin yoki beqaror bo'lsa \"Sekin internet\" rejimini "
-		"tanlang: oqimlar soni ko'payadi, har oqimga kamroq bo'lak "
-		"beriladi, shuning uchun uzilishlar kamroq sezilinadi. Yaxshi "
-		"internetda \"Tez\" rejim tezroq. Juda ko'p oqim Telegram "
-		"cheklovini keltirib chiqarishi mumkin. Yangi yuklashlarga "
-		"qo'llanadi."_q);
-	const auto glassTitle = [] {
-		const auto level = GlassBubbleLevel();
-		return u"Xabar orqa foni: liquid glass ("_q
-			+ ((level == 1)
-				? u"yengil"_q
-				: (level == 2)
-				? u"o'rtacha"_q
-				: (level == 3)
-				? u"kuchli"_q
-				: u"o'chiq"_q)
-			+ ')';
-	};
-	const auto glassPreview = container->add(
-		object_ptr<Ui::RpWidget>(container),
-		style::margins(st::boxRowPadding.left(), 6, st::boxRowPadding.right(), 8));
-	glassPreview->resize(glassPreview->width(), kGlassPreviewHeight);
-	glassPreview->paintRequest(
-	) | rpl::on_next([=] {
-		auto p = QPainter(glassPreview);
-		p.setRenderHint(QPainter::Antialiasing);
-		p.setClipRect(glassPreview->rect());
-		PaintGlassPreview(p, glassPreview->size());
-	}, glassPreview->lifetime());
-	const auto glassLabel = box->lifetime().make_state<
-		rpl::variable<QString>>(glassTitle());
-	const auto glassButton = AddValueRow(box, glassLabel->value(), &st::menuIconPalette);
-	glassButton->setClickedCallback([=] {
-		static const auto options = std::vector<QString>{
-			u"O'chiq (oddiy moviy)"_q,
-			u"Yengil"_q,
-			u"O'rtacha"_q,
-			u"Kuchli (eng shaffof)"_q,
+		const auto modeLabel = box->lifetime().make_state<
+			rpl::variable<QString>>(modeTitle());
+		const auto modeButton = AddValueRow(box, modeLabel->value(), &st::menuIconDownload);
+		modeButton->setClickedCallback([=] {
+			static const auto options = std::vector<QString>{
+				u"Oddiy (4 dan 16 gacha oqim)"_q,
+				u"Tez (8 dan 24 gacha oqim, yaxshi internet uchun)"_q,
+				u"Sekin internet (8 dan 32 gacha oqim, har oqimda kamroq "
+					"bo'lak)"_q,
+				u"Avto (tezlikka qarab o'zi tanlaydi)"_q,
+			};
+			controller->show(Box(SingleChoiceBox, SingleChoiceBoxArgs{
+				.title = rpl::single(u"Yuklash rejimi"_q),
+				.options = options,
+				.initialSelection = DownloadMode(),
+				.callback = Fn<void(int)>([=](int value) {
+					SetDownloadMode(value);
+					*modeLabel = modeTitle();
+				}),
+			}));
+		});
+		AddText(
+			box,
+			u"Fayl yuklash bir necha oqim (ulanish) orqali parallel ketadi. "
+			"Internet sekin yoki beqaror bo'lsa \"Sekin internet\" rejimini "
+			"tanlang: oqimlar soni ko'payadi, har oqimga kamroq bo'lak "
+			"beriladi, shuning uchun uzilishlar kamroq sezilinadi. Yaxshi "
+			"internetda \"Tez\" rejim tezroq. Juda ko'p oqim Telegram "
+			"cheklovini keltirib chiqarishi mumkin. Yangi yuklashlarga "
+			"qo'llanadi."_q);
+	}
+	if (want(Category::Look)) {
+		AddSection(container, u"Xabar orqa foni"_q);
+		const auto glassTitle = [] {
+			const auto level = GlassBubbleLevel();
+			return u"Xabar orqa foni: liquid glass ("_q
+				+ ((level == 1)
+					? u"yengil"_q
+					: (level == 2)
+					? u"o'rtacha"_q
+					: (level == 3)
+					? u"kuchli"_q
+					: u"o'chiq"_q)
+				+ ')';
 		};
-		controller->show(Box(SingleChoiceBox, SingleChoiceBoxArgs{
-			.title = rpl::single(u"Xabar orqa foni: liquid glass"_q),
-			.options = options,
-			.initialSelection = GlassBubbleLevel(),
-			.callback = Fn<void(int)>([=](int value) {
-				SetGlassBubbleLevel(value);
-				*glassLabel = glassTitle();
-				glassPreview->update();
-			}),
-		}));
-	});
-	const auto tintTitle = [] {
-		static const auto names = std::vector<QString>{
-			u"rangsiz"_q, u"moviy"_q, u"binafsha"_q,
-			u"yashil"_q, u"pushti"_q, u"oltin"_q,
+		const auto glassPreview = container->add(
+			object_ptr<Ui::RpWidget>(container),
+			style::margins(st::boxRowPadding.left(), 6, st::boxRowPadding.right(), 8));
+		glassPreview->resize(glassPreview->width(), kGlassPreviewHeight);
+		glassPreview->paintRequest(
+		) | rpl::on_next([=] {
+			auto p = QPainter(glassPreview);
+			p.setRenderHint(QPainter::Antialiasing);
+			p.setClipRect(glassPreview->rect());
+			PaintGlassPreview(p, glassPreview->size());
+		}, glassPreview->lifetime());
+		const auto glassLabel = box->lifetime().make_state<
+			rpl::variable<QString>>(glassTitle());
+		const auto glassButton = AddValueRow(box, glassLabel->value(), &st::menuIconPalette);
+		glassButton->setClickedCallback([=] {
+			static const auto options = std::vector<QString>{
+				u"O'chiq (oddiy moviy)"_q,
+				u"Yengil"_q,
+				u"O'rtacha"_q,
+				u"Kuchli (eng shaffof)"_q,
+			};
+			controller->show(Box(SingleChoiceBox, SingleChoiceBoxArgs{
+				.title = rpl::single(u"Xabar orqa foni: liquid glass"_q),
+				.options = options,
+				.initialSelection = GlassBubbleLevel(),
+				.callback = Fn<void(int)>([=](int value) {
+					SetGlassBubbleLevel(value);
+					*glassLabel = glassTitle();
+					glassPreview->update();
+				}),
+			}));
+		});
+		const auto tintTitle = [] {
+			static const auto names = std::vector<QString>{
+				u"rangsiz"_q, u"moviy"_q, u"binafsha"_q,
+				u"yashil"_q, u"pushti"_q, u"oltin"_q,
+			};
+			return u"Shisha rangi: "_q + names[GlassTint()];
 		};
-		return u"Shisha rangi: "_q + names[GlassTint()];
-	};
-	const auto tintLabel = box->lifetime().make_state<
-		rpl::variable<QString>>(tintTitle());
-	const auto tintButton = AddValueRow(box, tintLabel->value(), &st::menuIconPalette);
-	tintButton->setClickedCallback([=] {
-		static const auto options = std::vector<QString>{
-			u"Rangsiz"_q, u"Moviy"_q, u"Binafsha"_q,
-			u"Yashil"_q, u"Pushti"_q, u"Oltin"_q,
+		const auto tintLabel = box->lifetime().make_state<
+			rpl::variable<QString>>(tintTitle());
+		const auto tintButton = AddValueRow(box, tintLabel->value(), &st::menuIconPalette);
+		tintButton->setClickedCallback([=] {
+			static const auto options = std::vector<QString>{
+				u"Rangsiz"_q, u"Moviy"_q, u"Binafsha"_q,
+				u"Yashil"_q, u"Pushti"_q, u"Oltin"_q,
+			};
+			controller->show(Box(SingleChoiceBox, SingleChoiceBoxArgs{
+				.title = rpl::single(u"Shisha rangi"_q),
+				.options = options,
+				.initialSelection = GlassTint(),
+				.callback = Fn<void(int)>([=](int value) {
+					SetGlassTint(value);
+					*tintLabel = tintTitle();
+					glassPreview->update();
+				}),
+			}));
+		});
+		const auto edgeTitle = [] {
+			static const auto names = std::vector<QString>{
+				u"yo'q"_q, u"yumshoq"_q, u"oddiy"_q, u"yorqin"_q,
+			};
+			return u"Chekka yorug'ligi: "_q + names[GlassEdge()];
 		};
-		controller->show(Box(SingleChoiceBox, SingleChoiceBoxArgs{
-			.title = rpl::single(u"Shisha rangi"_q),
-			.options = options,
-			.initialSelection = GlassTint(),
-			.callback = Fn<void(int)>([=](int value) {
-				SetGlassTint(value);
-				*tintLabel = tintTitle();
-				glassPreview->update();
-			}),
-		}));
-	});
-	const auto edgeTitle = [] {
-		static const auto names = std::vector<QString>{
-			u"yo'q"_q, u"yumshoq"_q, u"oddiy"_q, u"yorqin"_q,
+		const auto edgeLabel = box->lifetime().make_state<
+			rpl::variable<QString>>(edgeTitle());
+		const auto edgeButton = AddValueRow(box, edgeLabel->value(), &st::menuIconPalette);
+		edgeButton->setClickedCallback([=] {
+			static const auto options = std::vector<QString>{
+				u"Yo'q"_q, u"Yumshoq"_q, u"Oddiy"_q, u"Yorqin"_q,
+			};
+			controller->show(Box(SingleChoiceBox, SingleChoiceBoxArgs{
+				.title = rpl::single(u"Chekka yorug'ligi"_q),
+				.options = options,
+				.initialSelection = GlassEdge(),
+				.callback = Fn<void(int)>([=](int value) {
+					SetGlassEdge(value);
+					*edgeLabel = edgeTitle();
+					glassPreview->update();
+				}),
+			}));
+		});
+		const auto incomingTitle = [] {
+			return u"Kelgan xabarlarga ham liquid glass: "_q
+				+ (GlassIncoming() ? u"yoqilgan"_q : u"o'chiq"_q);
 		};
-		return u"Chekka yorug'ligi: "_q + names[GlassEdge()];
-	};
-	const auto edgeLabel = box->lifetime().make_state<
-		rpl::variable<QString>>(edgeTitle());
-	const auto edgeButton = AddValueRow(box, edgeLabel->value(), &st::menuIconPalette);
-	edgeButton->setClickedCallback([=] {
-		static const auto options = std::vector<QString>{
-			u"Yo'q"_q, u"Yumshoq"_q, u"Oddiy"_q, u"Yorqin"_q,
+		const auto incomingLabel = box->lifetime().make_state<
+			rpl::variable<QString>>(incomingTitle());
+		const auto incomingButton = AddValueRow(box, incomingLabel->value(), &st::menuIconPalette);
+		incomingButton->setClickedCallback([=] {
+			SetGlassIncoming(!GlassIncoming());
+			*incomingLabel = incomingTitle();
+			glassPreview->update();
+		});
+		const auto refractTitle = [] {
+			return u"Sinish effekti (suv quyilgandek): "_q
+				+ (GlassRefract() ? u"yoqilgan"_q : u"o'chiq"_q);
 		};
-		controller->show(Box(SingleChoiceBox, SingleChoiceBoxArgs{
-			.title = rpl::single(u"Chekka yorug'ligi"_q),
-			.options = options,
-			.initialSelection = GlassEdge(),
-			.callback = Fn<void(int)>([=](int value) {
-				SetGlassEdge(value);
-				*edgeLabel = edgeTitle();
-				glassPreview->update();
-			}),
-		}));
-	});
-	const auto incomingTitle = [] {
-		return u"Kelgan xabarlarga ham liquid glass: "_q
-			+ (GlassIncoming() ? u"yoqilgan"_q : u"o'chiq"_q);
-	};
-	const auto incomingLabel = box->lifetime().make_state<
-		rpl::variable<QString>>(incomingTitle());
-	const auto incomingButton = AddValueRow(box, incomingLabel->value(), &st::menuIconPalette);
-	incomingButton->setClickedCallback([=] {
-		SetGlassIncoming(!GlassIncoming());
-		*incomingLabel = incomingTitle();
-		glassPreview->update();
-	});
-	const auto refractTitle = [] {
-		return u"Sinish effekti (suv quyilgandek): "_q
-			+ (GlassRefract() ? u"yoqilgan"_q : u"o'chiq"_q);
-	};
-	const auto refractLabel = box->lifetime().make_state<
-		rpl::variable<QString>>(refractTitle());
-	const auto refractButton = AddValueRow(box, refractLabel->value(), &st::menuIconPalette);
-	refractButton->setClickedCallback([=] {
-		SetGlassRefract(!GlassRefract());
-		*refractLabel = refractTitle();
-		glassPreview->update();
-	});
-	const auto buttonsTitle = [] {
-		return u"Tugmalar uchun liquid glass (yuborish tugmasi): "_q
-			+ (GlassButtons() ? u"yoqilgan"_q : u"o'chiq"_q);
-	};
-	const auto buttonsLabel = box->lifetime().make_state<
-		rpl::variable<QString>>(buttonsTitle());
-	const auto buttonsButton = AddValueRow(box, buttonsLabel->value(), &st::menuIconPalette);
-	buttonsButton->setClickedCallback([=] {
-		SetGlassButtons(!GlassButtons());
-		*buttonsLabel = buttonsTitle();
-	});
-	AddText(
-		box,
-		u"Yuborgan xabarlaringiz rangli shisha, kelganlari rangsiz shaffof shisha, o'chirilganlari qizil shisha bo'ladi. Orqa fon shishaday yarim shaffof "
-		"bo'ladi. \"Kuchli\" eng shaffof. Yuqoridagi sinov maydonida "
-		"sozlamalar darhol ko'rinadi. Sinov maydonida sinish effekti "
-		"haqiqiy xiralashtirish bilan chiziladi, chatda esa unga o'xshash "
-		"imitatsiya: chat foni rasmli yoki rangli bo'lsa chiroyliroq ko'rinadi."_q);
-	AddToggle(
-		box,
-		Flag::FinishDownloads,
-		u"Yopilganda yuklashni tugatish"_q);
-	AddText(
-		box,
-		u"Dasturdan chiqayotganingizda yuklash ketayotgan bo'lsa, oyna "
-		"yopiladi, lekin jarayon fonda yuklashni tugatadi va o'zi chiqadi. "
-		"Yana bir marta chiqishni bossangiz, yuklashni to'xtatish so'raladi. "
-		"Yuklash buzilsa, yuklangan qismi saqlanadi va keyingi urinishda "
-		"davom etadi."_q);
+		const auto refractLabel = box->lifetime().make_state<
+			rpl::variable<QString>>(refractTitle());
+		const auto refractButton = AddValueRow(box, refractLabel->value(), &st::menuIconPalette);
+		refractButton->setClickedCallback([=] {
+			SetGlassRefract(!GlassRefract());
+			*refractLabel = refractTitle();
+			glassPreview->update();
+		});
+		const auto buttonsTitle = [] {
+			return u"Tugmalar uchun liquid glass (yuborish tugmasi): "_q
+				+ (GlassButtons() ? u"yoqilgan"_q : u"o'chiq"_q);
+		};
+		const auto buttonsLabel = box->lifetime().make_state<
+			rpl::variable<QString>>(buttonsTitle());
+		const auto buttonsButton = AddValueRow(box, buttonsLabel->value(), &st::menuIconPalette);
+		buttonsButton->setClickedCallback([=] {
+			SetGlassButtons(!GlassButtons());
+			*buttonsLabel = buttonsTitle();
+		});
+		AddText(
+			box,
+			u"Yuborgan xabarlaringiz rangli shisha, kelganlari rangsiz shaffof shisha, o'chirilganlari qizil shisha bo'ladi. Orqa fon shishaday yarim shaffof "
+			"bo'ladi. \"Kuchli\" eng shaffof. Yuqoridagi sinov maydonida "
+			"sozlamalar darhol ko'rinadi. Sinov maydonida sinish effekti "
+			"haqiqiy xiralashtirish bilan chiziladi, chatda esa unga o'xshash "
+			"imitatsiya: chat foni rasmli yoki rangli bo'lsa chiroyliroq ko'rinadi."_q);
+		AddToggle(
+			box,
+			Flag::FinishDownloads,
+			u"Yopilganda yuklashni tugatish"_q);
+		AddText(
+			box,
+			u"Dasturdan chiqayotganingizda yuklash ketayotgan bo'lsa, oyna "
+			"yopiladi, lekin jarayon fonda yuklashni tugatadi va o'zi chiqadi. "
+			"Yana bir marta chiqishni bossangiz, yuklashni to'xtatish so'raladi. "
+			"Yuklash buzilsa, yuklangan qismi saqlanadi va keyingi urinishda "
+			"davom etadi."_q);
 
-	AddSection(container, u"Ovoz effekti"_q);
-	const auto voiceTitle = [] {
-		return u"Ovozli xabar effekti: "_q
-			+ Voice::ModeTitle(Voice::CurrentMode());
-	};
-	const auto voiceLabel = box->lifetime().make_state<
-		rpl::variable<QString>>(voiceTitle());
-	const auto voice = AddValueRow(box, voiceLabel->value(), &st::menuIconSoundOn);
-	voice->setClickedCallback([=] {
-		static const auto options = std::vector<QString>{
-			u"O'chiq (ovoz o'zgarmaydi)"_q,
-			u"Robot (metallik, mexanik ovoz)"_q,
-			u"G'or (aks-sadoli, chuqur ovoz)"_q,
-			u"Minecraft Villager (baland, kulgili ovoz)"_q,
+	}
+	if (want(Category::Look)) {
+		AddSection(container, u"Ovoz effekti"_q);
+		const auto voiceTitle = [] {
+			return u"Ovozli xabar effekti: "_q
+				+ Voice::ModeTitle(Voice::CurrentMode());
 		};
-		controller->show(Box(SingleChoiceBox, SingleChoiceBoxArgs{
-			.title = rpl::single(u"Ovozli xabar effekti"_q),
-			.options = options,
-			.initialSelection = int(Voice::CurrentMode()),
-			.callback = Fn<void(int)>([=](int value) {
-				Voice::SetMode(Voice::Mode(std::clamp(
-					value,
-					0,
-					int(Voice::Mode::Villager))));
-				*voiceLabel = voiceTitle();
-			}),
-		}));
-	});
-	AddText(
-		box,
-		u"Effektni tanlash uchun yuqoridagi qatorni bosing. "
-		"Effekt yangi yozilayotgan ovozli xabarlarga qo'llanadi."_q);
+		const auto voiceLabel = box->lifetime().make_state<
+			rpl::variable<QString>>(voiceTitle());
+		const auto voice = AddValueRow(box, voiceLabel->value(), &st::menuIconSoundOn);
+		voice->setClickedCallback([=] {
+			static const auto options = std::vector<QString>{
+				u"O'chiq (ovoz o'zgarmaydi)"_q,
+				u"Robot (metallik, mexanik ovoz)"_q,
+				u"G'or (aks-sadoli, chuqur ovoz)"_q,
+				u"Minecraft Villager (baland, kulgili ovoz)"_q,
+			};
+			controller->show(Box(SingleChoiceBox, SingleChoiceBoxArgs{
+				.title = rpl::single(u"Ovozli xabar effekti"_q),
+				.options = options,
+				.initialSelection = int(Voice::CurrentMode()),
+				.callback = Fn<void(int)>([=](int value) {
+					Voice::SetMode(Voice::Mode(std::clamp(
+						value,
+						0,
+						int(Voice::Mode::Villager))));
+					*voiceLabel = voiceTitle();
+				}),
+			}));
+		});
+		AddText(
+			box,
+			u"Effektni tanlash uchun yuqoridagi qatorni bosing. "
+			"Effekt yangi yozilayotgan ovozli xabarlarga qo'llanadi."_q);
 
-	AddSection(container, u"Maxfiylik"_q);
-	const auto hidden = AddRow(box, rpl::single(u"Yashirin chatlar"_q), &st::menuIconStealth);
-	hidden->setClickedCallback([=] {
-		Paradoks::ShowHiddenChats(controller);
-	});
-	const auto pin = AddRow(box, rpl::single(u"Chat qulfi PIN"_q), &st::menuIconLock);
-	pin->setClickedCallback([=] {
-		Paradoks::ManagePin(controller);
-	});
-	AddToggle(
-		box,
-		Flag::HiddenInSearch,
-		u"Qidiruvda yashirin chatlarni ko'rsatish"_q);
-	AddShortcutRow(
-		box,
-		Hotkey::Slot::Hidden,
-		u"Yashirin chatlar shortcut"_q);
-	AddToggle(
-		box,
-		Flag::StripMetadata,
-		u"Rasmlardan EXIF metadata'ni tozalash"_q);
-	AddText(
-		box,
-		u"Chatni yashirish yoki qulflash uchun chatlar ro'yxatida chat ustiga "
-		"o'ng tugma bosing. Yashirin chatlarni ochish: qidiruv maydoniga "
-		"PIN ni yozing, yoki \u2630 menyudagi Ghost mode belgisini uzoq bosib "
-		"turing, yoki yuqoridagi shortcut."_q);
+	}
+	if (want(Category::Privacy)) {
+		AddSection(container, u"Maxfiylik"_q);
+		const auto hidden = AddRow(box, rpl::single(u"Yashirin chatlar"_q), &st::menuIconStealth);
+		hidden->setClickedCallback([=] {
+			Paradoks::ShowHiddenChats(controller);
+		});
+		const auto pin = AddRow(box, rpl::single(u"Chat qulfi PIN"_q), &st::menuIconLock);
+		pin->setClickedCallback([=] {
+			Paradoks::ManagePin(controller);
+		});
+		AddToggle(
+			box,
+			Flag::HiddenInSearch,
+			u"Qidiruvda yashirin chatlarni ko'rsatish"_q);
+		AddShortcutRow(
+			box,
+			Hotkey::Slot::Hidden,
+			u"Yashirin chatlar shortcut"_q);
+		AddToggle(
+			box,
+			Flag::StripMetadata,
+			u"Rasmlardan EXIF metadata'ni tozalash"_q);
+		AddText(
+			box,
+			u"Chatni yashirish yoki qulflash uchun chatlar ro'yxatida chat ustiga "
+			"o'ng tugma bosing. Yashirin chatlarni ochish: qidiruv maydoniga "
+			"PIN ni yozing, yoki \u2630 menyudagi Ghost mode belgisini uzoq bosib "
+			"turing, yoki yuqoridagi shortcut."_q);
 
-	AddGap(container);
-	const auto uzbek = AddRow(box, rpl::single(u"O'zbek tili (to'liq, beta)"_q), &st::menuIconTranslate);
-	uzbek->setClickedCallback([=] {
-		Lang::CurrentCloudManager().switchToLanguage(u"uz-beta"_q);
-	});
-	AddText(
-		box,
-		u"Telegramning rasmiy beta o'zbek tilini bir bosishda yoqadi "
-		"(t.me/setlanguage/uz-beta). Tilni Sozlamalar → Til bo'limidan "
-		"qaytarish mumkin."_q);
+		AddGap(container);
+		const auto uzbek = AddRow(box, rpl::single(u"O'zbek tili (to'liq, beta)"_q), &st::menuIconTranslate);
+		uzbek->setClickedCallback([=] {
+			Lang::CurrentCloudManager().switchToLanguage(u"uz-beta"_q);
+		});
+		AddText(
+			box,
+			u"Telegramning rasmiy beta o'zbek tilini bir bosishda yoqadi "
+			"(t.me/setlanguage/uz-beta). Tilni Sozlamalar → Til bo'limidan "
+			"qaytarish mumkin."_q);
 
-	AddGap(container);
-	const auto radar = AddRow(box, rpl::single(u"O'chirilgan xabarlar"_q), &st::menuIconGroupLog);
-	radar->setClickedCallback([=] {
-		controller->show(Box(RadarBox, controller));
-	});
-	const auto editedRadar = AddRow(box, rpl::single(u"Tahrirlangan xabarlar"_q), &st::menuIconEdit);
-	editedRadar->setClickedCallback([=] {
-		controller->show(Box(EditedRadarBox, controller));
-	});
-	AddText(
-		box,
-		u"Sozlamalar qayta ishga tushirmasdan darhol ishlaydi. "
-		"Ba'zi o'zgarishlar (masalan, profildagi ID) keyingi ochilishda ko'rinadi."_q);
+		AddGap(container);
+		const auto radar = AddRow(box, rpl::single(u"O'chirilgan xabarlar"_q), &st::menuIconGroupLog);
+		radar->setClickedCallback([=] {
+			controller->show(Box(RadarBox, controller));
+		});
+		const auto editedRadar = AddRow(box, rpl::single(u"Tahrirlangan xabarlar"_q), &st::menuIconEdit);
+		editedRadar->setClickedCallback([=] {
+			controller->show(Box(EditedRadarBox, controller));
+		});
+		AddText(
+			box,
+			u"Sozlamalar qayta ishga tushirmasdan darhol ishlaydi. "
+			"Ba'zi o'zgarishlar (masalan, profildagi ID) keyingi ochilishda ko'rinadi."_q);
+	}
+	CurrentSearch = nullptr;
+	if (!all) {
+		return;
+	}
 	const auto noMatch = AddWrap(container);
 	AddLine(noMatch->entity(), u"Hech narsa topilmadi."_q);
 	noMatch->hide(anim::type::instant);
-	CurrentSearch = nullptr;
 	searchField->changes(
 	) | rpl::on_next([=] {
 		const auto query = searchField->getLastText().trimmed();
@@ -1817,11 +1962,47 @@ void AddEditHistoryAction(
 	if (versions.empty()) {
 		const auto edited = item->Has<HistoryMessageEdited>()
 			&& !item->hideEditedBadge();
+		const auto fallbackText = u"Bu xabar ParadoksGram kuzatuvidan oldin "
+			"tahrirlangan, eski matni saqlanmagan. Keyingi tahrirlar "
+			"saqlanadi."_q;
+		const auto session = &item->history()->session();
+		const auto peerId = item->history()->peer->id;
+		const auto msgIdBare = item->id.bare;
 		menu->addAction(u"Tahrirlar tarixi (0)"_q, [=] {
-			show->showToast(edited
-				? u"Bu xabar ParadoksGram kuzatuvidan oldin tahrirlangan, "
-					"eski matni saqlanmagan. Keyingi tahrirlar saqlanadi."_q
-				: u"Bu xabar tahrirlanmagan."_q);
+			if (!edited || !Backend::Connected(session)) {
+				show->showToast(edited
+					? fallbackText
+					: u"Bu xabar tahrirlanmagan."_q);
+				return;
+			}
+			// PARADOKS: lokalda (shu qurilmada) tarix yo'q - masalan
+			// tahrirlash qurilma o'chiq paytida yoki boshqa qurilmada
+			// sodir bo'lgan bo'lishi mumkin. Serverdan so'raymiz -
+			// foydalanuvchi aynan shuni so'ragan edi: "keyinchalik
+			// akkauntga kirsa, boshqa qurilmadan ham ko'rinishi kerak".
+			Backend::LookupEdits(
+				session,
+				PeerId(peerId),
+				msgIdBare,
+				[=](std::vector<EditVersion> remote) {
+					if (remote.empty()) {
+						show->showToast(fallbackText);
+						return;
+					}
+					const auto resolved = session->data().message(
+						peerId,
+						MsgId(msgIdBare));
+					if (!resolved) {
+						show->showToast(fallbackText);
+						return;
+					}
+					show->showBox(Box(
+						EditsBox,
+						std::move(remote),
+						resolved->originalText(),
+						true));
+				},
+				[=] { show->showToast(fallbackText); });
 		}, &st::menuIconInfo);
 		return;
 	}

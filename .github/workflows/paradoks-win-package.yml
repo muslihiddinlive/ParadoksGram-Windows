@@ -119,18 +119,28 @@ jobs:
           files=(ParadoksGram-Windows-x64.zip)
           if [ -f ParadoksGram-Windows-x64.7z ]; then files+=(ParadoksGram-Windows-x64.7z); fi
           if [ -f ParadoksGram-Setup.exe ]; then files+=(ParadoksGram-Setup.exe); fi
+          # The updater's releases.atom fallback reads these when api.github.com is rate-limited (HTTP 403).
+          sha256sum ParadoksGram-Windows-x64.zip > ParadoksGram-Windows-x64.zip.sha256
+          files+=(ParadoksGram-Windows-x64.zip.sha256)
+          if [ -f ParadoksGram-Windows-x64.7z ]; then sha256sum ParadoksGram-Windows-x64.7z > ParadoksGram-Windows-x64.7z.sha256; files+=(ParadoksGram-Windows-x64.7z.sha256); fi
           SRC="$GITHUB_WORKSPACE/src"
           SYMS=""
           if [ -f ParadoksGram-Symbols.7z ]; then SYMS=ParadoksGram-Symbols.7z; fi
           VER=$(tr -d '[:space:]' < "$SRC/VERSION")
           if [ -f "$SRC/changelog/$VER.md" ]; then cp "$SRC/changelog/$VER.md" release-notes.md; else printf "Kichik yaxshilanishlar va xatolar tuzatildi." > release-notes.md; fi
           # The diagnostics branch is a beta: tag "beta-N", fixed tag "beta". The in-app updater only
-          # looks at "beta-N" when the user turned on the beta channel in the settings. Every other
-          # branch is released as before ("build-N" and "latest").
-          if [ "$BRANCH" = "diagnostics" ]; then
+          # looks at "beta-N" when the user turned on the beta channel in the settings. "dev" is
+          # released as before ("build-N" and "latest" - the one real users auto-update from).
+          # PARADOKS: any OTHER branch (feature/*, etc.) is NEITHER of those - it gets its own
+          # tagged, non-fixed release ("test-N") so a build is still downloadable without waiting,
+          # but it must NEVER touch "latest" or "beta" (a feature-branch build once silently
+          # overwrote the real "latest" release here, because this used to be an "else" catch-all).
+          if [ "$BRANCH" = "dev" ]; then
+            PREFIX=build; FIXED=latest; SUFFIX=""
+          elif [ "$BRANCH" = "diagnostics" ]; then
             PREFIX=beta; FIXED=beta; SUFFIX=" beta"
           else
-            PREFIX=build; FIXED=latest; SUFFIX=""
+            PREFIX=test; FIXED=""; SUFFIX=" (test: $BRANCH)"
           fi
           gh release create "$PREFIX-${{ inputs.run_number }}" "${files[@]}" $SYMS \
             --repo "$GITHUB_REPOSITORY" \
@@ -139,15 +149,18 @@ jobs:
             --notes-file release-notes.md \
             --prerelease
 
-          # Fixed tag: always points at the newest build, so one URL never changes.
-          gh release view "$FIXED" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
-            gh release create "$FIXED" --repo "$GITHUB_REPOSITORY" \
-              --target "$SHA" \
-              --title "ParadoksGram Windows ($FIXED)" \
-              --notes "Newest build" --prerelease
-          gh release upload "$FIXED" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
-          gh release edit "$FIXED" --repo "$GITHUB_REPOSITORY" \
-            --notes "Build ${{ inputs.run_number }}, commit ${SHA::7}"
+          # Fixed tag: always points at the newest build, so one URL never changes. Only for the
+          # two real channels (dev -> latest, diagnostics -> beta) - see note above.
+          if [ -n "$FIXED" ]; then
+            gh release view "$FIXED" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+              gh release create "$FIXED" --repo "$GITHUB_REPOSITORY" \
+                --target "$SHA" \
+                --title "ParadoksGram Windows ($FIXED)" \
+                --notes "Newest build" --prerelease
+            gh release upload "$FIXED" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$FIXED" --repo "$GITHUB_REPOSITORY" \
+              --notes "Build ${{ inputs.run_number }}, commit ${SHA::7}"
+          fi
 
       - name: Notify Telegram.
         if: ${{ always() && !inputs.dry_run }}
@@ -171,7 +184,8 @@ jobs:
             exit 0
           fi
 
-          tagp=build
+          tagp=test
+          if [ "$BRANCH" = "dev" ]; then tagp=build; fi
           if [ "$BRANCH" = "diagnostics" ]; then tagp=beta; fi
           release_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tagp-$RUN_NUMBER"
           caption=$(printf 'ParadoksGram Windows #%s: success\nCommit %s\n%s' "$RUN_NUMBER" "${SHA::7}" "$release_url")

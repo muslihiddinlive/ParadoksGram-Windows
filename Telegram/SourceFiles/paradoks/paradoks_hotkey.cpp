@@ -66,6 +66,9 @@ struct Saved {
 	uint modifiers = 0;
 	uint vk = 0;
 	QString title;
+	// Saved without a global grab (Wayland, macOS): the key is a Qt key, and
+	// the shortcut only works while a ParadoksGram window has the focus.
+	bool inApp = false;
 };
 
 [[nodiscard]] QString IniPath() {
@@ -89,6 +92,9 @@ struct Saved {
 			result[i].vk = settings.value(prefix + u"/vk"_q, 0).toUInt();
 			result[i].title = settings.value(
 				prefix + u"/title"_q).toString();
+			result[i].inApp = settings.value(
+				prefix + u"/inapp"_q,
+				false).toBool();
 		}
 		return result;
 	}();
@@ -106,6 +112,7 @@ void Save(Slot slot) {
 	settings.setValue(prefix + u"/mod"_q, saved.modifiers);
 	settings.setValue(prefix + u"/vk"_q, saved.vk);
 	settings.setValue(prefix + u"/title"_q, saved.title);
+	settings.setValue(prefix + u"/inapp"_q, saved.inApp);
 	settings.sync();
 }
 
@@ -643,6 +650,105 @@ public:
 
 #endif // Q_OS_WIN || Q_OS_LINUX
 
+#ifndef Q_OS_WIN
+
+// Wayland and macOS have no global key grabs (X11 has them, see above), so
+// there the combination is caught inside the app instead: it works while a
+// ParadoksGram window has the focus.
+
+[[nodiscard]] bool GlobalAvailable() {
+#ifdef Q_OS_LINUX
+	return X11Connection() != nullptr;
+#else // Q_OS_LINUX
+	return false;
+#endif // Q_OS_LINUX
+}
+
+// Saved in the same ini keys, but with its own bit values.
+[[nodiscard]] uint InAppModifiers(Qt::KeyboardModifiers modifiers) {
+	auto result = uint(0);
+	if (modifiers & Qt::ControlModifier) {
+		result |= 1;
+	}
+	if (modifiers & Qt::AltModifier) {
+		result |= 2;
+	}
+	if (modifiers & Qt::ShiftModifier) {
+		result |= 4;
+	}
+	if (modifiers & Qt::MetaModifier) {
+		result |= 8;
+	}
+	return result;
+}
+
+[[nodiscard]] QString InAppTitle(Qt::KeyboardModifiers modifiers, int key) {
+	auto title = QString();
+	if (modifiers & Qt::ControlModifier) {
+		title += u"Ctrl+"_q;
+	}
+	if (modifiers & Qt::AltModifier) {
+		title += u"Alt+"_q;
+	}
+	if (modifiers & Qt::ShiftModifier) {
+		title += u"Shift+"_q;
+	}
+	if (modifiers & Qt::MetaModifier) {
+		title += u"Meta+"_q;
+	}
+	title += QKeySequence(key).toString(QKeySequence::NativeText);
+	return title;
+}
+
+void Trigger(Slot slot) {
+	if (slot == Slot::Ghost) {
+		ToggleGhost();
+	} else {
+		OpenHidden();
+	}
+}
+
+class AppFilter final : public QObject {
+public:
+	explicit AppFilter(QObject *parent)
+	: QObject(parent) {
+	}
+
+	bool eventFilter(QObject *watched, QEvent *event) override {
+		const auto type = event->type();
+		if (type != QEvent::KeyPress && type != QEvent::ShortcutOverride) {
+			return false;
+		}
+		const auto e = static_cast<QKeyEvent*>(event);
+		if (e->isAutoRepeat()) {
+			return false;
+		}
+		for (auto i = 0; i != int(Slot::kCount); ++i) {
+			const auto slot = Slot(i);
+			const auto &saved = Current(slot);
+			if (!saved.inApp
+				|| !saved.vk
+				|| (uint(e->key()) != saved.vk)
+				|| (InAppModifiers(e->modifiers()) != saved.modifiers)) {
+				continue;
+			}
+			if (type == QEvent::ShortcutOverride) {
+				// Claim the key, so no other shortcut of the app takes it first.
+				event->accept();
+			} else {
+				QTimer::singleShot(0, [=] {
+					Trigger(slot);
+				});
+			}
+			return true;
+		}
+		return false;
+	}
+
+};
+
+#endif // !Q_OS_WIN
+
 class Overlay final : public QWidget {
 public:
 	explicit Overlay(bool on)
@@ -779,9 +885,13 @@ void Start() {
 	QCoreApplication::instance()->installNativeEventFilter(
 		new NativeFilter());
 #endif // Q_OS_WIN || Q_OS_LINUX
+#ifndef Q_OS_WIN
+	QCoreApplication::instance()->installEventFilter(
+		new AppFilter(QCoreApplication::instance()));
+#endif // !Q_OS_WIN
 	for (auto i = 0; i != int(Slot::kCount); ++i) {
 		const auto &saved = Current(Slot(i));
-		if (saved.vk) {
+		if (saved.vk && !saved.inApp) {
 			(void)Register(Slot(i), saved.modifiers, saved.vk);
 		}
 	}
@@ -827,7 +937,15 @@ void CaptureBox(
 		st::boxLabel));
 	box->addRow(object_ptr<Ui::FlatLabel>(
 		box,
+#ifndef Q_OS_WIN
+		GlobalAvailable()
+			? u"Bu birikma Telegram yopiq yoki oynasi orqada bo'lsa ham "
+				"ishlaydi."_q
+			: u"Bu tizimda birikma faqat ParadoksGram oynasi ochiq "
+				"bo'lganda ishlaydi."_q,
+#else // !Q_OS_WIN
 		u"Bu birikma Telegram yopiq yoki oynasi orqada bo'lsa ham ishlaydi."_q,
+#endif // !Q_OS_WIN
 		st::boxLabel));
 
 	const auto weak = QPointer<Ui::GenericBox>(box.get());
@@ -853,6 +971,51 @@ void CaptureBox(
 			weak->closeBox();
 			return;
 		}
+#ifndef Q_OS_WIN
+		if (!GlobalAvailable()) {
+			// No global grab here (Wayland, macOS): catch it inside the app.
+			const auto inAppMask = Qt::ControlModifier
+				| Qt::AltModifier
+				| Qt::ShiftModifier
+				| Qt::MetaModifier;
+			const auto inAppModifiers = e->modifiers() & inAppMask;
+			const auto key = uint(e->key());
+			const auto functionKey = (e->key() >= Qt::Key_F1)
+				&& (e->key() <= Qt::Key_F35);
+			if (!key || (!inAppModifiers && !functionKey)) {
+				status->setText(
+					u"Ctrl, Alt yoki Shift bilan birga bosing."_q);
+				return;
+			}
+			const auto portable = InAppModifiers(inAppModifiers);
+			for (auto i = 0; i != int(Slot::kCount); ++i) {
+				const auto &other = Current(Slot(i));
+				if ((Slot(i) != slot)
+					&& other.inApp
+					&& (other.vk == key)
+					&& (other.modifiers == portable)) {
+					status->setText(
+						u"Bu birikma boshqa amal uchun band. "
+						"Boshqasini bosing."_q);
+					return;
+				}
+			}
+			auto &inApp = Current(slot);
+			if (!inApp.inApp) {
+				(void)Register(slot, 0, 0); // Let go of an old global grab.
+			}
+			inApp.inApp = true;
+			inApp.modifiers = portable;
+			inApp.vk = key;
+			inApp.title = InAppTitle(inAppModifiers, e->key());
+			Save(slot);
+			weak->closeBox();
+			if (changed) {
+				changed();
+			}
+			return;
+		}
+#endif // !Q_OS_WIN
 #if defined Q_OS_WIN || defined Q_OS_LINUX
 #ifdef Q_OS_LINUX
 		if (!X11Connection()) {
@@ -876,7 +1039,9 @@ void CaptureBox(
 		const auto previous = saved;
 		const auto nativeModifiers = NativeModifiers(modifiers);
 		if (!Register(slot, nativeModifiers, vk)) {
-			(void)Register(slot, previous.modifiers, previous.vk);
+			if (!previous.inApp) {
+				(void)Register(slot, previous.modifiers, previous.vk);
+			}
 			status->setText(
 				u"Bu birikma band. Boshqasini bosing."_q);
 			return;
@@ -899,6 +1064,7 @@ void CaptureBox(
 		saved.modifiers = nativeModifiers;
 		saved.vk = vk;
 		saved.title = title;
+		saved.inApp = false;
 		Save(slot);
 		weak->closeBox();
 		if (changed) {

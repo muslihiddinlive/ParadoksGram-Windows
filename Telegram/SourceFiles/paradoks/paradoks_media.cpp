@@ -8,7 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "paradoks/paradoks_clone.h"
 #include "paradoks/paradoks_media.h"
 
-#include "paradoks/paradoks_ads.h"
+#include "paradoks/paradoks_backend.h"
 #include "paradoks/paradoks_config.h"
 #include "paradoks/paradoks_debug.h"
 #include "paradoks/paradoks_privacy.h"
@@ -212,6 +212,20 @@ std::map<FullMsgId, Key> LocalEchoes;
 std::set<std::pair<uint64, FullMsgId>> ForwardSeen;
 std::map<uint64, PeerId> TargetCache;
 
+// PARADOKS: tahrirlangan xabarlar haqida matnli xabarnoma - xuddi shu "bitta
+// chatga forward" navbati (DrainForwards) kabi, lekin forward emas, oddiy
+// matn yuboradi (tahrirlashdan keyin eski versiya endi alohida xabar sifatida
+// mavjud emas).
+struct QueuedEditNotice {
+	base::weak_ptr<Main::Session> session;
+	PeerId target;
+	QString text;
+};
+
+std::deque<QueuedEditNotice> EditNoticeQueue;
+
+void DrainEditNotices();
+
 [[nodiscard]] QString TargetKey(not_null<Main::Session*> session) {
 	return u"db/target_"_q + QString::number(session->userId().bare);
 }
@@ -316,7 +330,7 @@ void EnqueueForward(
 		ForwardQueue.pop_front();
 	}
 	if (!ForwardTimer().isActive()) {
-		ForwardTimer().setCallback([] { DrainForwards(); });
+		ForwardTimer().setCallback([] { DrainForwards(); DrainEditNotices(); });
 		ForwardTimer().callOnce(500);
 	}
 }
@@ -356,6 +370,48 @@ void OnIdChanged(Data::Session::IdChange change) {
 	}
 	RememberCopy(i->second, Key(change.newId.peer.value, change.newId.msg.bare));
 	LocalEchoes.erase(i);
+}
+
+void DrainEditNotices() {
+	while (!EditNoticeQueue.empty()) {
+		const auto next = std::move(EditNoticeQueue.front());
+		EditNoticeQueue.pop_front();
+		const auto session = next.session.get();
+		if (!session) {
+			continue;
+		}
+		const auto peer = session->data().peerLoaded(next.target);
+		if (!peer) {
+			continue;
+		}
+		auto message = Api::MessageToSend(
+			Api::SendAction(session->data().history(peer)));
+		message.textWithTags = TextWithTags{ next.text };
+		message.action.options.silent = true;
+		session->api().sendMessage(std::move(message));
+		break;
+	}
+	if (!EditNoticeQueue.empty()) {
+		ForwardTimer().callOnce(kForwardInterval);
+	}
+}
+
+void QueueEditNoticeInternal(
+		not_null<Main::Session*> session,
+		PeerId target,
+		QString text) {
+	EditNoticeQueue.push_back({
+		.session = base::make_weak(session.get()),
+		.target = target,
+		.text = std::move(text),
+	});
+	while (EditNoticeQueue.size() > kMaxQueue) {
+		EditNoticeQueue.pop_front();
+	}
+	if (!ForwardTimer().isActive()) {
+		ForwardTimer().setCallback([] { DrainForwards(); DrainEditNotices(); });
+		ForwardTimer().callOnce(500);
+	}
 }
 
 [[nodiscard]] bool ForwardEligible(
@@ -403,13 +459,13 @@ void InstallForSession(not_null<Main::Session*> session) {
 		}
 	}, session->lifetime());
 
-	Ads::Refresh();
+	PreloadLog();
 	Resume::StartForSession(session);
 	Report::WatchConnection(session);
 
 	static auto cleaned = false;
 	if (!std::exchange(cleaned, true)) {
-		crl::on_main([] { CleanupMedia(); });
+		crl::async([] { CleanupMedia(); });
 	}
 }
 
@@ -424,33 +480,58 @@ void KeepMediaFor(not_null<HistoryItem*> item) {
 	const auto peer = item->history()->peer->id.value;
 	const auto id = item->id.bare;
 	const auto prefix = Prefix(peer, id);
-	QDir().mkpath(MediaFolder());
-	if (!FindByPrefix(MediaFolder(), prefix).isEmpty()) {
-		return;
+	const auto folder = MediaFolder();
+	const auto preFolder = PreFolder();
+	const auto document = media->document();
+	const auto photo = media->photo();
+	const auto hasDocument = (document != nullptr);
+	const auto hasPhoto = (photo != nullptr);
+
+	// Only calls into the data layer stay on the main thread. Scanning the
+	// media folder and copying files used to take seconds (big folder,
+	// antivirus) and froze the whole window for every deleted message.
+	const auto documentPath = document
+		? document->filepath(true)
+		: QString();
+	auto photoView = std::shared_ptr<Data::PhotoMedia>();
+	if (!document && photo) {
+		photoView = photo->activeMediaView();
+		if (photoView && !photoView->loaded()) {
+			photoView = nullptr;
+		}
 	}
-	const auto pre = FindByPrefix(PreFolder(), prefix);
-	if (!pre.isEmpty()) {
-		const auto copied = QFile::copy(
-			pre,
-			MediaFolder() + QFileInfo(pre).fileName());
-		Debug::Log(u"keep media %1_%2: from pre-save copy ok=%3"_q.arg(peer).arg(id).arg(copied));
-		return;
-	}
-	Debug::Log(u"keep media %1_%2: no pre-save copy, document=%3 photo=%4"_q.arg(peer).arg(id).arg(media->document() != nullptr).arg(media->photo() != nullptr));
-	if (const auto document = media->document()) {
-		const auto path = document->filepath(true);
-		if (path.isEmpty() || QFileInfo(path).size() > kMaxMediaSize) {
+	crl::async([=] {
+		QDir().mkpath(folder);
+		if (!FindByPrefix(folder, prefix).isEmpty()) {
 			return;
 		}
-		QFile::copy(
-			path,
-			MediaFolder() + prefix + SafeName(QFileInfo(path).fileName()));
-	} else if (const auto photo = media->photo()) {
-		const auto view = photo->activeMediaView();
-		if (view && view->loaded()) {
-			view->saveToFile(MediaFolder() + prefix + u"photo.jpg"_q);
+		const auto pre = FindByPrefix(preFolder, prefix);
+		if (!pre.isEmpty()) {
+			const auto copied = QFile::copy(
+				pre,
+				folder + QFileInfo(pre).fileName());
+			Debug::Log(u"keep media %1_%2: from pre-save copy ok=%3"_q.arg(peer).arg(id).arg(copied));
+			return;
 		}
-	}
+		Debug::Log(u"keep media %1_%2: no pre-save copy, document=%3 photo=%4"_q.arg(peer).arg(id).arg(hasDocument).arg(hasPhoto));
+		if (hasDocument) {
+			if (documentPath.isEmpty()
+				|| QFileInfo(documentPath).size() > kMaxMediaSize) {
+				return;
+			}
+			QFile::copy(
+				documentPath,
+				folder
+					+ prefix
+					+ SafeName(QFileInfo(documentPath).fileName()));
+		} else if (photoView) {
+			// Saving a photo goes through the data layer, so it is done
+			// back on the main thread.
+			crl::on_main([=] {
+				photoView->saveToFile(folder + prefix + u"photo.jpg"_q);
+			});
+		}
+	});
 }
 
 QString SavedMediaPath(not_null<const HistoryItem*> item) {
@@ -459,6 +540,23 @@ QString SavedMediaPath(not_null<const HistoryItem*> item) {
 
 QString SavedMediaPath(uint64 peer, int64 id) {
 	return FindByPrefix(MediaFolder(), Prefix(peer, id));
+}
+
+QStringList SavedMediaFiles() {
+	return QDir(MediaFolder()).entryList(QDir::Files);
+}
+
+QString SavedMediaIn(
+		const QStringList &files,
+		uint64 peer,
+		int64 id) {
+	const auto prefix = Prefix(peer, id);
+	for (const auto &name : files) {
+		if (name.startsWith(prefix, Qt::CaseInsensitive)) {
+			return MediaFolder() + name;
+		}
+	}
+	return QString();
 }
 
 std::optional<std::pair<uint64, int64>> DbCopyFor(uint64 peer, int64 id) {
@@ -504,12 +602,44 @@ bool LoadDbCopyFirst(
 	if (!item || !item->media() || !IsDeleted(item)) {
 		return false;
 	}
-	const auto copy = DbCopyFor(
-		item->history()->peer->id.value,
-		item->id.bare);
-	Debug::Log(u"restore %1_%2: db copy %3"_q.arg(item->history()->peer->id.value).arg(item->id.bare).arg(copy ? u"known"_q : u"MISSING"_q));
+	const auto peerIdValue = item->history()->peer->id.value;
+	const auto itemIdBare = item->id.bare;
+	const auto copy = DbCopyFor(peerIdValue, itemIdBare);
+	Debug::Log(u"restore %1_%2: db copy %3"_q.arg(peerIdValue).arg(itemIdBare).arg(copy ? u"known"_q : u"MISSING"_q));
 	if (!copy) {
-		return false;
+		// PARADOKS: lokal xaritada yo'q - forward boshqa qurilmada yoki
+		// shu qurilma o'chiq paytida sodir bo'lgan bo'lishi mumkin (server
+		// orqali ulangan "media bazasi" bilan). Serverdagi xaritadan
+		// so'raymiz - topilsa lokalga ham yozib qo'yamiz (RememberCopy),
+		// shunda keyingi safar (va RestoreOrigin ham) darhol ishlaydi.
+		Debug::Log(u"restore: not in local map, asking backend"_q);
+		Backend::LookupCopy(
+			session,
+			PeerId(peerIdValue),
+			itemIdBare,
+			[=](PeerId targetPeer, int64 copyMsgId) {
+				RememberCopy(
+					Key(peerIdValue, itemIdBare),
+					Key(targetPeer.value, copyMsgId));
+				if (session->data().message(targetPeer, MsgId(copyMsgId))) {
+					if (done) {
+						done();
+					}
+					return;
+				}
+				const auto peer = session->data().peerLoaded(targetPeer);
+				if (!peer) {
+					return;
+				}
+				session->api().requestMessageData(
+					peer,
+					MsgId(copyMsgId),
+					done);
+			},
+			[] {
+				Debug::Log(u"restore: backend has no copy either"_q);
+			});
+		return true;
 	}
 	const auto peerId = PeerId(copy->first);
 	const auto msgId = MsgId(copy->second);
@@ -527,6 +657,44 @@ bool LoadDbCopyFirst(
 	Debug::Log(u"restore: requesting copy message from server"_q);
 	session->api().requestMessageData(peer, msgId, std::move(done));
 	return true;
+}
+
+void EnqueueEditNotice(
+		not_null<Main::Session*> session,
+		not_null<HistoryItem*> item,
+		const QString &before,
+		const QString &after,
+		bool mediaChanged) {
+	const auto target = DbTarget(session);
+	if (!target || item->history()->peer->id == target) {
+		return;
+	}
+	const auto chatTitle = item->history()->peer->name();
+	// BUG FIX (#5): ilgari bu faqat matn o'zgarganda chaqirilardi, shuning
+	// uchun faqat media yoki faqat formatlash o'zgargan tahrirlashlar uchun
+	// matn ikkalasida bir xil bo'lib qolardi - shu holatlarga alohida,
+	// tushunarli xabar matni kerak.
+	auto text = QString();
+	if (before != after) {
+		text = u"✏️ Tahrirlangan xabar (%1)\n\nEski matn:\n%2\n\nYangi matn:\n%3"_q
+			.arg(chatTitle)
+			.arg(before.isEmpty() ? u"(matnsiz)"_q : before)
+			.arg(after.isEmpty() ? u"(matnsiz)"_q : after);
+		if (mediaChanged) {
+			text += u"\n\n📎 Media ham almashtirildi."_q;
+		}
+	} else if (mediaChanged) {
+		text = u"📎 Media almashtirildi (%1)\n\nMatn:\n%2"_q
+			.arg(chatTitle)
+			.arg(after.isEmpty() ? u"(matnsiz)"_q : after);
+	} else {
+		// Matn ham, media ham o'zgarmagan - demak faqat formatlash
+		// (bold/link va h.k.) o'zgargan.
+		text = u"✏️ Formatlash o'zgartirildi (%1)\n\nMatn:\n%2"_q
+			.arg(chatTitle)
+			.arg(after.isEmpty() ? u"(matnsiz)"_q : after);
+	}
+	QueueEditNoticeInternal(session, target, std::move(text));
 }
 
 void RetryMedia(not_null<HistoryItem*> item) {

@@ -8,6 +8,9 @@ Versiya formati Telegram kabi: `MAJOR.MINOR.PATCH`, qavs ichida build raqami (ma
 
 Versiya raqami `VERSION` faylida turadi. Har versiya uchun foydalanuvchiga ko'rinadigan matn `changelog/<versiya>.md` fayliga yoziladi: CI shuni reliz matniga qo'yadi. Commit xabari reliz matniga tushmaydi.
 
+## 1.53.0 (8-dekabr)
+ParadoksGram sozlamalari bo'limlarga bo'lindi (Umumiy, Ghost mode, Ko'rinish, Yuklash, Maxfiylik, Saqlash, Dasturchilar), qidiruv "Barcha sozlamalar" sahifasida
+
 ## 1.50.1 (5-dekabr)
 Sozlamalarda qiymatlar qatorning o'ng tomonida ko'rinadi (rasmiy Telegram kabi), uzun sarlavhalar qisqartirildi
 

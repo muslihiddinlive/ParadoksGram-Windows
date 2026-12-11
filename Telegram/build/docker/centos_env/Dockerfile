@@ -1017,6 +1017,11 @@ cd wallet-engine
 git remote add origin https://github.com/i582/wallet-engine.git
 git fetch --depth=1 origin e59e0d89d7ee90c388bf36e3334c5b276f396697
 git reset --hard FETCH_HEAD
+# wallet-engine pins serde "=1.0.229", which crates.io has since yanked, so a
+# fresh resolve of this exact requirement always fails. 1.0.230 is the
+# republished fix for the same release; repoint the pin at it everywhere it
+# appears so dependency resolution can succeed again.
+grep -rl '"=1.0.229"' --include=Cargo.toml . | xargs -r sed -i 's/=1\.0\.229/=1.0.230/'
 git apply ../patches/wallet-engine.patch
 cd ..
 # One archive for every Rust library. Each staticlib carries its own copy of

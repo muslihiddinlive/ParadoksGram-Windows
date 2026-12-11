@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "paradoks/paradoks_config.h"
 #include "paradoks/paradoks_debug.h"
 #include "paradoks/paradoks_media.h"
+#include "paradoks/paradoks_backend.h"
 #include "base/unixtime.h"
 #include "data/data_document.h"
 #include "data/data_media_types.h"
@@ -33,10 +34,21 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <map>
 #include <set>
 
+#include <future>
+
 namespace Paradoks {
 namespace {
 
 constexpr auto kMaxEditMediaSize = int64(100) * 1024 * 1024;
+
+// BUG FIX (#6): ilgari state.edits[key] va state.deleted cheksiz o'sar edi -
+// Python backend'da (edit_store.py) bor MAX_EDITS_PER_MESSAGE/
+// MAX_EDITED_MESSAGES_PER_USER'ga o'xshash chegara bu yerda yo'q edi. Juda
+// ko'p tahrirlangan yoki ko'p o'chirilgan xabarlar paradoks_log.jsonl va
+// xotirani cheksiz kattalashtirar edi.
+constexpr auto kMaxEditVersionsPerMessage = 20;
+constexpr auto kMaxEditedMessages = 20000;
+constexpr auto kMaxDeletedEntries = 20000;
 
 using Key = std::pair<uint64, int64>;
 
@@ -119,8 +131,119 @@ struct State {
 	return QString();
 }
 
-[[nodiscard]] State &Load() {
-	static auto state = [] {
+[[nodiscard]] QJsonObject SerializeDeleted(const DeletedEntry &entry) {
+	auto object = QJsonObject();
+	object.insert(u"k"_q, u"d"_q);
+	object.insert(u"p"_q, QString::number(entry.peer));
+	object.insert(u"i"_q, QString::number(entry.id));
+	object.insert(u"d"_q, int(entry.date));
+	object.insert(u"x"_q, int(entry.deletedAt));
+	object.insert(u"f"_q, entry.from);
+	object.insert(u"t"_q, entry.text);
+	object.insert(u"c"_q, entry.chat);
+	object.insert(u"m"_q, entry.hasMedia);
+	return object;
+}
+
+[[nodiscard]] QJsonObject SerializeEdit(
+		Key key,
+		const EditVersion &version,
+		const EditMeta *meta) {
+	auto object = QJsonObject();
+	object.insert(u"k"_q, u"e"_q);
+	object.insert(u"p"_q, QString::number(key.first));
+	object.insert(u"i"_q, QString::number(key.second));
+	object.insert(u"d"_q, int(version.date));
+	object.insert(u"t"_q, version.text);
+	if (meta) {
+		object.insert(u"x"_q, int(meta->changedAt));
+		object.insert(u"f"_q, meta->from);
+		object.insert(u"c"_q, meta->chat);
+	}
+	if (!version.media.isEmpty()) {
+		object.insert(u"m"_q, version.media);
+	}
+	if (!version.entities.isEmpty()) {
+		auto array = QJsonArray();
+		for (const auto &entity : version.entities) {
+			auto value = QJsonObject();
+			value.insert(u"t"_q, int(entity.type()));
+			value.insert(u"o"_q, entity.offset());
+			value.insert(u"l"_q, entity.length());
+			if (!entity.data().isEmpty()) {
+				value.insert(u"d"_q, entity.data());
+			}
+			array.push_back(value);
+		}
+		object.insert(u"n"_q, array);
+	}
+	return object;
+}
+
+// BUG FIX (#6): eskirgan yozuvlar xotiradan chiqarib tashlanganda, fayl ham
+// shu (allaqachon chegaralangan) holatdan to'liq qayta yoziladi - aks holda
+// xotira chegaralansa ham, diskdagi paradoks_log.jsonl abadiy o'sishda
+// davom etardi. Python backend'dagi atomic _save_raw (tmp + os::replace)
+// bilan bir xil g'oya.
+void Rewrite(const State &state) {
+	const auto tmpPath = LogPath() + u".tmp"_q;
+	auto file = QFile(tmpPath);
+	if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+		return;
+	}
+	for (const auto &entry : state.deleted) {
+		file.write(QJsonDocument(SerializeDeleted(entry)).toJson(QJsonDocument::Compact));
+		file.write("\n");
+	}
+	for (const auto &[key, versions] : state.edits) {
+		const auto i = state.editMeta.find(key);
+		const auto meta = (i != state.editMeta.end()) ? &i->second : nullptr;
+		for (const auto &version : versions) {
+			file.write(QJsonDocument(SerializeEdit(key, version, meta)).toJson(QJsonDocument::Compact));
+			file.write("\n");
+		}
+	}
+	file.close();
+	QFile::remove(LogPath());
+	QFile::rename(tmpPath, LogPath());
+}
+
+// Drops the oldest-changed edited messages once the tracked count grows
+// past the limit, and compacts the log so disk usage stays bounded too.
+void EvictOldEditsIfNeeded(State &state) {
+	auto evicted = false;
+	while (state.edits.size() > size_t(kMaxEditedMessages)) {
+		auto oldestKey = Key();
+		auto oldestAt = TimeId(0x7fffffff);
+		auto found = false;
+		for (const auto &[key, versions] : state.edits) {
+			const auto i = state.editMeta.find(key);
+			const auto changedAt = (i != state.editMeta.end()) ? i->second.changedAt : 0;
+			if (!found || changedAt < oldestAt) {
+				oldestKey = key;
+				oldestAt = changedAt;
+				found = true;
+			}
+		}
+		if (!found) {
+			break;
+		}
+		state.edits.erase(oldestKey);
+		state.editMeta.erase(oldestKey);
+		evicted = true;
+	}
+	if (state.deleted.size() > size_t(kMaxDeletedEntries)) {
+		const auto excess = state.deleted.size() - size_t(kMaxDeletedEntries);
+		state.deleted.erase(state.deleted.begin(), state.deleted.begin() + excess);
+		evicted = true;
+	}
+	if (evicted) {
+		Rewrite(state);
+	}
+}
+
+[[nodiscard]] State ReadState() {
+	{
 		auto result = State();
 		auto file = QFile(LogPath());
 		if (!file.open(QIODevice::ReadOnly)) {
@@ -173,20 +296,47 @@ struct State {
 			}
 		}
 		return result;
-	}();
+	}
+}
+
+// The log is parsed line by line and grows forever. Reading it the first
+// time something asks for it froze the window, so it is started in the
+// background when the session is installed and Load() only waits for the
+// result if it is still being read.
+[[nodiscard]] std::shared_future<State> &PendingState() {
+	static auto future = std::async(
+		std::launch::async,
+		[] { return ReadState(); }).share();
+	return future;
+}
+
+[[nodiscard]] State &Load() {
+	static auto state = PendingState().get();
 	return state;
 }
 
 void Append(const QJsonObject &object) {
-	auto file = QFile(LogPath());
-	if (!file.open(QIODevice::WriteOnly | QIODevice::Append)) {
-		return;
+	// The log only grows and is written on the main thread for every deleted
+	// or edited message: reopening it each time freezes the UI when the disk
+	// or an antivirus is slow, so the handle stays open.
+	static auto file = QFile();
+	if (!file.isOpen()) {
+		file.setFileName(LogPath());
+		if (!file.open(QIODevice::WriteOnly | QIODevice::Append)) {
+			return;
+		}
 	}
-	file.write(QJsonDocument(object).toJson(QJsonDocument::Compact));
-	file.write("\n");
+	auto line = QJsonDocument(object).toJson(QJsonDocument::Compact);
+	line.append('\n');
+	file.write(line);
+	file.flush();
 }
 
 } // namespace
+
+void PreloadLog() {
+	PendingState();
+}
 
 bool KeepDeleted(not_null<HistoryItem*> item) {
 	if (!Enabled(Flag::KeepDeleted)
@@ -211,17 +361,8 @@ bool KeepDeleted(not_null<HistoryItem*> item) {
 	};
 	state.deleted.push_back(entry);
 	Debug::Log(u"kept deleted %1_%2 hasMedia=%3"_q.arg(entry.peer).arg(entry.id).arg(entry.hasMedia));
-	auto object = QJsonObject();
-	object.insert(u"k"_q, u"d"_q);
-	object.insert(u"p"_q, QString::number(entry.peer));
-	object.insert(u"i"_q, QString::number(entry.id));
-	object.insert(u"d"_q, int(entry.date));
-	object.insert(u"x"_q, int(entry.deletedAt));
-	object.insert(u"f"_q, entry.from);
-	object.insert(u"t"_q, entry.text);
-	object.insert(u"c"_q, entry.chat);
-	object.insert(u"m"_q, entry.hasMedia);
-	Append(object);
+	Append(SerializeDeleted(entry));
+	EvictOldEditsIfNeeded(state);
 	KeepMediaFor(item);
 	NotifyDeleted(item);
 	item->history()->owner().requestItemViewRefresh(item);
@@ -267,6 +408,30 @@ void FinishEdit(not_null<HistoryItem*> item, EditSnapshot &&before) {
 	if (!textChanged && !mediaChanged) {
 		return;
 	}
+	{
+		// PARADOKS: media bazasidagi "bitta chatga forward" usuli bilan bir
+		// xil - foydalanuvchi so'ragani kabi, tahrirlangan matnlar ham shu
+		// chatga (qurilma ustida, serversiz) yuboriladi. Lekin agar akkaunt
+		// allaqachon serverga ("Server orqali zaxira") ulangan bo'lsa, u
+		// o'zi mustaqil ravishda xuddi shu tahrirlashni ushlab oladi - shu
+		// holatda bu yerda yana yuborish ikkilanib qolishga (bir xil
+		// xabarnoma ikki marta) olib keladi, shuning uchun o'tkazib
+		// yuboramiz.
+		// BUG FIX (#5): ilgari shu blok faqat "textChanged" bo'lsa
+		// chaqirilardi - faqat rasm/fayl almashtirilganda yoki faqat
+		// formatlash o'zgarganda (matnning o'zi bir xil qolganda) backup
+		// chatga HECH QANDAY xabarnoma ketmas edi, garchi mahalliy tarixda
+		// saqlanayotgan bo'lsa ham. Endi mediaChanged bo'lsa ham yuboriladi.
+		const auto session = &item->history()->session();
+		if (!Backend::Connected(session)) {
+			EnqueueEditNotice(
+				session,
+				item,
+				before.text.text,
+				now.text,
+				mediaChanged);
+		}
+	}
 	const auto key = KeyFor(item);
 	auto version = EditVersion{
 		.date = before.date,
@@ -281,40 +446,21 @@ void FinishEdit(not_null<HistoryItem*> item, EditSnapshot &&before) {
 			before.photo);
 	}
 	auto &state = Load();
-	state.edits[key].push_back(version);
+	auto &versions = state.edits[key];
+	versions.push_back(version);
+	// BUG FIX (#6): bitta xabar uchun tahrir versiyalari cheksiz o'smasin -
+	// Python backend'dagi MAX_EDITS_PER_MESSAGE bilan bir xil g'oya.
+	while (versions.size() > size_t(kMaxEditVersionsPerMessage)) {
+		versions.erase(versions.begin());
+	}
 	const auto meta = EditMeta{
 		.changedAt = base::unixtime::now(),
 		.from = item->from()->name(),
 		.chat = item->history()->peer->name(),
 	};
 	state.editMeta[key] = meta;
-	auto object = QJsonObject();
-	object.insert(u"k"_q, u"e"_q);
-	object.insert(u"p"_q, QString::number(key.first));
-	object.insert(u"i"_q, QString::number(key.second));
-	object.insert(u"d"_q, int(version.date));
-	object.insert(u"t"_q, version.text);
-	object.insert(u"x"_q, int(meta.changedAt));
-	object.insert(u"f"_q, meta.from);
-	object.insert(u"c"_q, meta.chat);
-	if (!version.media.isEmpty()) {
-		object.insert(u"m"_q, version.media);
-	}
-	if (!version.entities.isEmpty()) {
-		auto array = QJsonArray();
-		for (const auto &entity : version.entities) {
-			auto value = QJsonObject();
-			value.insert(u"t"_q, int(entity.type()));
-			value.insert(u"o"_q, entity.offset());
-			value.insert(u"l"_q, entity.length());
-			if (!entity.data().isEmpty()) {
-				value.insert(u"d"_q, entity.data());
-			}
-			array.push_back(value);
-		}
-		object.insert(u"n"_q, array);
-	}
-	Append(object);
+	Append(SerializeEdit(key, version, &meta));
+	EvictOldEditsIfNeeded(state);
 }
 
 std::vector<EditedEntry> EditedList() {

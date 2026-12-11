@@ -17,6 +17,9 @@ class PhotoMedia;
 
 namespace Paradoks {
 
+// Starts reading the deleted / edited log in the background.
+void PreloadLog();
+
 struct EditVersion {
 	TimeId date = 0;
 	QString text;
