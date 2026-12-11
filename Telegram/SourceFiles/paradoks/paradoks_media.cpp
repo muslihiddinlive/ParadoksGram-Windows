@@ -20,6 +20,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_common.h"
 #include "apiwrap.h"
 #include "base/timer.h"
+#include "base/weak_ptr.h"
 #include "core/application.h"
 #include "core/core_settings.h"
 #include "core/file_utilities.h"
@@ -830,10 +831,11 @@ void ChooseDbTarget(
 		controller,
 		[=](not_null<Data::Thread*> thread) {
 			SetDbTarget(session, thread->peer()->id);
-			if (Backend::Connected(session)) {
+			if (Backend::HasKey(session)) {
+				const auto weak = base::make_weak(controller);
 				Backend::SetTarget(session, thread->peer()->id, [=](bool ok) {
-					if (!ok) {
-						controller->showToast(
+					if (const auto strong = weak.get(); strong && !ok) {
+						strong->showToast(
 							u"Server Media bazasi chatini almashtirmadi"_q);
 					}
 				});

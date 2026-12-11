@@ -1119,7 +1119,7 @@ void AddBackupSection(
 	clearTarget->setClickedCallback([=] {
 		SetDbTarget(session, PeerId());
 		*target = u"Media bazasi: "_q + DbTargetName(session);
-		if (Backend::Connected(session)) {
+		if (Backend::HasKey(session)) {
 			controller->showToast(
 				u"Server hali ham eski chatga nusxalayapti. To'xtatish uchun \"Serverdan uzish\"ni bosing."_q);
 		}
@@ -1168,9 +1168,16 @@ void AddBackupSection(
 			Backend::Connected(session)
 				? u"Holat: tekshirilmoqda..."_q
 				: u"Holat: ulanmagan"_q);
+	const auto alive = std::make_shared<bool>(true);
+	box->lifetime().add([=] { *alive = false; });
+	const auto setStatus = [=](QString text) {
+		if (*alive) {
+			*backendStatusLabel = std::move(text);
+		}
+	};
 	const auto refreshBackendStatus = [=] {
 		Backend::CheckStatus(session, [=](QString state) {
-			*backendStatusLabel = BackendStatusText(state);
+			setStatus(BackendStatusText(state));
 		});
 	};
 	if (Backend::Connected(session)) {
@@ -1182,12 +1189,12 @@ void AddBackupSection(
 		&st::menuIconChannel);
 	backendStatusButton->setClickedCallback(refreshBackendStatus);
 
-	const auto startConnect = [=](PeerId target) {
-		*backendStatusLabel = u"Ulanmoqda..."_q;
+	const auto startConnect = [=](PeerId peer) {
+		setStatus(u"Ulanmoqda..."_q);
 		Backend::Connect(
 			session,
-			target,
-			[=](QString status) { *backendStatusLabel = status; },
+			peer,
+			[=](QString status) { setStatus(status); },
 			[=] { refreshBackendStatus(); },
 			[=] {
 				controller->show(Box([=](not_null<Ui::GenericBox*> inner) {
@@ -1216,19 +1223,21 @@ void AddBackupSection(
 							session,
 							password,
 							[=] { refreshBackendStatus(); },
-							[=](QString error) {
-								*backendStatusLabel = error;
-							});
+							[=](QString error) { setStatus(error); });
 						inner->closeBox();
 					});
 					inner->addButton(tr::lng_cancel(), [=] {
-						Backend::Disconnect(session, nullptr);
-						*backendStatusLabel = u"Holat: ulanmagan"_q;
+						Backend::CancelConnect();
+						if (Backend::HasKey(session)) {
+							refreshBackendStatus();
+						} else {
+							setStatus(u"Holat: ulanmagan"_q);
+						}
 						inner->closeBox();
 					});
 				}));
 			},
-			[=](QString error) { *backendStatusLabel = error; });
+			[=](QString error) { setStatus(error); });
 	};
 
 	const auto connectButton = AddRow(
@@ -1238,7 +1247,7 @@ void AddBackupSection(
 	connectButton->setClickedCallback([=] {
 		const auto target = DbTarget(session);
 		if (!target) {
-			*backendStatusLabel = u"Avval yuqorida \"Media bazasi\" chatini tanlang"_q;
+			setStatus(u"Avval yuqorida \"Media bazasi\" chatini tanlang"_q);
 			return;
 		}
 		const auto targetName = DbTargetName(session);
@@ -1280,9 +1289,9 @@ void AddBackupSection(
 		&st::menuIconDelete);
 	disconnectButton->setClickedCallback([=] {
 		Backend::Disconnect(session, [=](bool ok) {
-			*backendStatusLabel = ok
+			setStatus(ok
 				? u"Holat: ulanmagan"_q
-				: u"Serverga yetib bo'lmadi. Qayta urining yoki \"Faqat shu qurilmadan olib tashlash\"ni bosing."_q;
+				: u"Serverga yetib bo'lmadi. Qayta urining yoki \"Faqat shu qurilmadan olib tashlash\"ni bosing."_q);
 		});
 	});
 	const auto forgetButton = AddRow(
@@ -1291,7 +1300,7 @@ void AddBackupSection(
 		&st::menuIconDelete);
 	forgetButton->setClickedCallback([=] {
 		Backend::ForgetLocally(session);
-		*backendStatusLabel = u"Holat: ulanmagan (server seansini Qurilmalar ro'yxatidan o'zingiz uzing)"_q;
+		setStatus(u"Holat: ulanmagan (server seansini Qurilmalar ro'yxatidan o'zingiz uzing)"_q);
 	});
 	AddText(
 		box,

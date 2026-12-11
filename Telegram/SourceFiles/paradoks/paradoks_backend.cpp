@@ -55,7 +55,15 @@ constexpr auto kMaxPolls = 130;
 	return u"backend/target_"_q + userKey;
 }
 
+[[nodiscard]] QString HostKey(const QString &userKey) {
+	return u"backend/host_"_q + userKey;
+}
+
 [[nodiscard]] QString Token(const QString &userKey) {
+	const auto host = StringSetting(HostKey(userKey));
+	if (!host.isEmpty() && host != QUrl(Url().trimmed()).host()) {
+		return QString();
+	}
 	return StringSetting(TokenKey(userKey));
 }
 
@@ -63,6 +71,7 @@ void ClearConnection(const QString &userKey) {
 	SetStringSetting(TokenKey(userKey), QString());
 	SetStringSetting(StateKey(userKey), QString());
 	SetStringSetting(TargetKey(userKey), QString());
+	SetStringSetting(HostKey(userKey), QString());
 	SetStringSetting(u"backend/connected_"_q + userKey, QString());
 }
 
@@ -179,6 +188,7 @@ void GetJson(
 
 struct ConnectFlow {
 	base::weak_ptr<Main::Session> session;
+	int id = 0;
 	QString userKey;
 	QString secret;
 	PeerId target;
@@ -191,6 +201,7 @@ struct ConnectFlow {
 };
 
 std::unique_ptr<ConnectFlow> ActiveFlow;
+int FlowCounter = 0;
 
 void StopFlow() {
 	if (ActiveFlow) {
@@ -219,11 +230,14 @@ void PollOnce() {
 		StopFlow();
 		return;
 	}
+	const auto id = ActiveFlow->id;
 	auto body = QJsonObject();
 	body.insert(u"user_key"_q, ActiveFlow->userKey);
 	body.insert(u"flow_secret"_q, ActiveFlow->secret);
 	PostJson(u"/sessions/qr/poll"_q, body, QString(), [=](QJsonObject result, int status) {
-		if (!ActiveFlow || ActiveFlow->session.get() != session) {
+		if (!ActiveFlow
+			|| (ActiveFlow->id != id)
+			|| (ActiveFlow->session.get() != session)) {
 			return;
 		}
 		const auto state = result.value(u"status"_q).toString();
@@ -235,6 +249,7 @@ void PollOnce() {
 			}
 			const auto userKey = ActiveFlow->userKey;
 			SetStringSetting(TokenKey(userKey), token);
+			SetStringSetting(HostKey(userKey), QUrl(Url().trimmed()).host());
 			SetStringSetting(StateKey(userKey), u"connected"_q);
 			SetStringSetting(
 				TargetKey(userKey),
@@ -273,6 +288,14 @@ QString Url() {
 
 void SetUrl(const QString &url) {
 	SetStringSetting(u"backend/url"_q, url.trimmed());
+}
+
+bool HasKey(not_null<Main::Session*> session) {
+	return !Token(UserKey(session)).isEmpty();
+}
+
+void CancelConnect() {
+	StopFlow();
 }
 
 bool Connected(not_null<Main::Session*> session) {
@@ -347,6 +370,8 @@ void Connect(
 	// bitta argument bilan (keyin ko'chirish kerak bo'ladigan) yarata
 	// olmaymiz - avval bo'sh yaratib, keyin maydonlarga alohida yozamiz.
 	ActiveFlow = std::make_unique<ConnectFlow>();
+	const auto id = ++FlowCounter;
+	ActiveFlow->id = id;
 	ActiveFlow->session = base::make_weak(session.get());
 	ActiveFlow->userKey = UserKey(session);
 	ActiveFlow->target = targetChatId;
@@ -365,7 +390,10 @@ void Connect(
 		double(MarkedChatId(targetChatId)));
 	PostJson(u"/sessions/qr/start"_q, body, QString(), [=](QJsonObject result, int status) {
 		const auto strong = weakSession.get();
-		if (!strong || !ActiveFlow || ActiveFlow->session.get() != strong) {
+		if (!strong
+			|| !ActiveFlow
+			|| (ActiveFlow->id != id)
+			|| (ActiveFlow->session.get() != strong)) {
 			return;
 		}
 		if (status < 200 || status >= 300
@@ -397,7 +425,9 @@ void Connect(
 		strong->api().request(MTPauth_AcceptLoginToken(
 			MTP_bytes(token)
 		)).done([=](const MTPAuthorization &) {
-			if (!ActiveFlow || ActiveFlow->session.get() != strong) {
+			if (!ActiveFlow
+				|| (ActiveFlow->id != id)
+				|| (ActiveFlow->session.get() != strong)) {
 				return;
 			}
 			if (ActiveFlow->progress) {
@@ -407,7 +437,9 @@ void Connect(
 			ActiveFlow->pollTimer.setCallback([] { PollOnce(); });
 			PollOnce();
 		}).fail([=](const MTP::Error &error) {
-			if (!ActiveFlow || ActiveFlow->session.get() != strong) {
+			if (!ActiveFlow
+				|| (ActiveFlow->id != id)
+				|| (ActiveFlow->session.get() != strong)) {
 				return;
 			}
 			FailFlow(u"Tasdiqlab bo'lmadi: "_q + error.type());
@@ -427,13 +459,17 @@ void SubmitPassword(
 		return;
 	}
 	const auto weakSession = base::make_weak(session.get());
+	const auto id = ActiveFlow->id;
 	auto body = QJsonObject();
 	body.insert(u"user_key"_q, ActiveFlow->userKey);
 	body.insert(u"flow_secret"_q, ActiveFlow->secret);
 	body.insert(u"password"_q, password);
 	PostJson(u"/sessions/qr/password"_q, body, QString(), [=](QJsonObject result, int status) {
 		const auto strong = weakSession.get();
-		if (!strong || !ActiveFlow || ActiveFlow->session.get() != strong) {
+		if (!strong
+			|| !ActiveFlow
+			|| (ActiveFlow->id != id)
+			|| (ActiveFlow->session.get() != strong)) {
 			return;
 		}
 		if (status < 200 || status >= 300

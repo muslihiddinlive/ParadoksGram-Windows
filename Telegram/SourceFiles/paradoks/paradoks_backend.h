@@ -21,6 +21,13 @@ namespace Paradoks::Backend {
 [[nodiscard]] QString Url();
 void SetUrl(const QString &url);
 
+// Shu akkaunt uchun ulanish kaliti saqlanganmi (server holatidan qat'i
+// nazar) va u hozirgi server manziliga tegishlimi.
+[[nodiscard]] bool HasKey(not_null<Main::Session*> session);
+
+// Davom etayotgan ulanish urinishini (serverga tegmasdan) to'xtatadi.
+void CancelConnect();
+
 // Shu akkaunt uchun serverga ulanilganmi: ulanishda olingan kalit saqlangan
 // va oxirgi bilingan holat ishlayotgan (yoki noma'lum) bo'lsa true.
 [[nodiscard]] bool Connected(not_null<Main::Session*> session);
