@@ -555,9 +555,12 @@ void AddSearch(
 		box,
 		st::defaultInputField,
 		rpl::single(u"Qidirish..."_q)));
+	const auto timer = box->lifetime().make_state<base::Timer>([=] {
+		changed(field->getLastText().trimmed());
+	});
 	field->changes(
 	) | rpl::on_next([=] {
-		changed(field->getLastText().trimmed());
+		timer->callOnce(200);
 	}, field->lifetime());
 	box->setFocusCallback([=] {
 		field->setFocusFast();

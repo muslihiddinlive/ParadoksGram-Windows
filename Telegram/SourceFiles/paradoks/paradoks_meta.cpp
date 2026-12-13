@@ -16,6 +16,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/layers/show.h"
 #include "ui/widgets/popup_menu.h"
 #include "styles/style_menu_icons.h"
+#include "base/weak_ptr.h"
+#include "crl/crl.h"
 
 #include <cstring>
 
@@ -401,9 +403,17 @@ void AddMetaAction(
 			show->showToast(u"Avval faylni yuklab oling"_q);
 			return;
 		}
-		auto exif = Exif();
-		const auto report = BuildReport(path, current->filename(), exif);
-		ShowWindow(current->filename(), report, exif);
+		// Reading/parsing the file here froze the window on large
+		// images. Build the report in the background, show on main.
+		const auto filename = current->filename();
+		const auto guard = base::make_weak(session);
+		crl::async([=] {
+			auto exif = Exif();
+			const auto report = BuildReport(path, filename, exif);
+			crl::on_main(guard, [=] {
+				ShowWindow(filename, report, exif);
+			});
+		});
 	}, &st::menuIconInfo);
 }
 

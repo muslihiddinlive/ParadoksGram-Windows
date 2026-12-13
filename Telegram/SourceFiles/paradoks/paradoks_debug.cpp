@@ -56,7 +56,9 @@ void Log(const QString &text) {
 	}
 	file.write((QDateTime::currentDateTime().toString(
 		u"MM-dd HH:mm:ss "_q) + text + '\n').toUtf8());
-	file.flush();
+	// No flush per line: flushing every line stalls the caller when an
+	// antivirus rescans the log file. QFile writes go straight to the OS,
+	// so Tail() (separate handle) still sees the lines.
 }
 
 QString Tail(int maxBytes) {

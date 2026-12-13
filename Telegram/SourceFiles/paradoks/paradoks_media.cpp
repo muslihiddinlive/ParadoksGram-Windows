@@ -726,6 +726,15 @@ void RetryMedia(not_null<HistoryItem*> item) {
 }
 
 int64 SavedMediaBytes() {
+	// Called while building the settings page: scanning both folders there
+	// froze the window on large media folders. Cache briefly (main thread
+	// only caller); the settings page re-reads it when reopened.
+	static auto cached = int64(-1);
+	static auto cachedAt = QDateTime();
+	const auto now = QDateTime::currentDateTime();
+	if (cached >= 0 && cachedAt.secsTo(now) < 5) {
+		return cached;
+	}
 	auto total = int64(0);
 	for (const auto &folder : { MediaFolder(), PreFolder() }) {
 		const auto list = QDir(folder).entryInfoList(QDir::Files);
@@ -733,10 +742,12 @@ int64 SavedMediaBytes() {
 			total += info.size();
 		}
 	}
+	cached = total;
+	cachedAt = now;
 	return total;
 }
 
-void CleanupMedia() {
+void CleanupMediaImpl() {
 	Stream::Cleanup();
 	struct Entry {
 		QString path;
@@ -799,6 +810,13 @@ void CleanupMedia() {
 			QFile::remove(entry.path);
 		}
 	}
+}
+
+void CleanupMedia() {
+	// Scanning/deleting many files on the main thread froze the window
+	// (settings buttons called this synchronously). Always run it in the
+	// background; callers do not need the result.
+	crl::async([] { CleanupMediaImpl(); });
 }
 
 void NotifyDeleted(not_null<HistoryItem*> item) {
