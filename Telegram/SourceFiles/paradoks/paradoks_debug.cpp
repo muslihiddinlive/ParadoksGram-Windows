@@ -45,12 +45,20 @@ void Log(const QString &text) {
 			}
 		}
 	}
-	auto file = QFile(Path());
-	if (!file.open(QIODevice::WriteOnly | QIODevice::Append)) {
-		return;
+	// Kept open: opening and closing the file for every line made each log
+	// call slow when an antivirus rescans the file on close.
+	static auto file = QFile();
+	if (!file.isOpen()) {
+		file.setFileName(Path());
+		if (!file.open(QIODevice::WriteOnly | QIODevice::Append)) {
+			return;
+		}
 	}
 	file.write((QDateTime::currentDateTime().toString(
 		u"MM-dd HH:mm:ss "_q) + text + '\n').toUtf8());
+	// No flush per line: flushing every line stalls the caller when an
+	// antivirus rescans the log file. QFile writes go straight to the OS,
+	// so Tail() (separate handle) still sees the lines.
 }
 
 QString Tail(int maxBytes) {

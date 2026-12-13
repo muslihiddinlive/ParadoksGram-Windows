@@ -61,8 +61,6 @@ constexpr auto kReleasesUrl = "https://api.github.com/repos/"
 	"muslihiddinlive/ParadoksGram-Windows/releases?per_page=30";
 constexpr auto kDownloadPrefix = "https://github.com/"
 	"muslihiddinlive/ParadoksGram-Windows/releases/download/";
-constexpr auto kFeedUrl = "https://github.com/"
-	"muslihiddinlive/ParadoksGram-Windows/releases.atom";
 constexpr auto kAssetName = "ParadoksGram-Windows-x64.zip";
 constexpr auto kSevenAssetName = "ParadoksGram-Windows-x64.7z";
 constexpr auto kManualUrl = "github.com/muslihiddinlive/"
@@ -1068,6 +1066,7 @@ void MaybeInstallSilently() {
 	StartJob(true);
 }
 
+#ifndef Q_OS_WIN
 struct FeedRelease {
 	QString tag;
 	int build = 0;
@@ -1163,6 +1162,7 @@ void CheckViaFeed(const QString &apiProblem, Fn<void(Result)> done) {
 		});
 	});
 }
+#endif // !Q_OS_WIN
 
 // "previous" holds what the earlier sources said, so a failure of all of them
 // is reported as one problem.
@@ -1180,8 +1180,12 @@ void CheckViaApi(const QString &previous, Fn<void(Result)> done) {
 				+ (fetched
 					? u"API: javob o'qilmadi"_q
 					: u"API: "_q + ReplyProblem(reply));
+#ifndef Q_OS_WIN
 			CheckViaFeed(problem, done);
 			return;
+#else // !Q_OS_WIN
+			ReportUpdateProblem(u"yangilanish tekshiruvi"_q, problem);
+#endif // !Q_OS_WIN
 		}
 		if (done) {
 			done(!ok

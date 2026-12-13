@@ -14,7 +14,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <crl/crl_time.h>
 
 #include <QtCore/QDateTime>
+#include <QtCore/QHash>
 #include <QtCore/QSettings>
+#include <QtCore/QVariant>
 #include <QtCore/QUrl>
 
 #include <array>
@@ -71,6 +73,8 @@ std::atomic<int> GlassButtonsValue = -1;
 bool GlassDeletedHintValue = false;
 std::atomic<int> IconVariant = 0;
 std::once_flag LoadFlag;
+std::mutex SettingsMutex;
+QHash<QString, QVariant> SettingsCache;
 
 [[nodiscard]] rpl::event_stream<> &GhostEvents() {
 	static auto events = rpl::event_stream<>();
@@ -407,21 +411,45 @@ void SetDownloadMode(int mode) {
 }
 
 int IntSetting(const QString &key, int byDefault) {
+	const auto lock = std::lock_guard(SettingsMutex);
+	const auto i = SettingsCache.find(key);
+	if (i != SettingsCache.end()) {
+		return i->toInt();
+	}
 	auto settings = QSettings(FilePath(), QSettings::IniFormat);
-	return settings.value(key, byDefault).toInt();
+	if (!settings.contains(key)) {
+		return byDefault;
+	}
+	const auto value = settings.value(key);
+	SettingsCache.insert(key, value);
+	return value.toInt();
 }
 
 void SetIntSetting(const QString &key, int value) {
+	const auto lock = std::lock_guard(SettingsMutex);
+	SettingsCache.insert(key, QVariant(value));
 	auto settings = QSettings(FilePath(), QSettings::IniFormat);
 	settings.setValue(key, value);
 }
 
 QString StringSetting(const QString &key) {
+	const auto lock = std::lock_guard(SettingsMutex);
+	const auto i = SettingsCache.find(key);
+	if (i != SettingsCache.end()) {
+		return i->toString();
+	}
 	auto settings = QSettings(FilePath(), QSettings::IniFormat);
-	return settings.value(key).toString();
+	if (!settings.contains(key)) {
+		return QString();
+	}
+	const auto value = settings.value(key);
+	SettingsCache.insert(key, value);
+	return value.toString();
 }
 
 void SetStringSetting(const QString &key, const QString &value) {
+	const auto lock = std::lock_guard(SettingsMutex);
+	SettingsCache.insert(key, QVariant(value));
 	auto settings = QSettings(FilePath(), QSettings::IniFormat);
 	settings.setValue(key, value);
 }

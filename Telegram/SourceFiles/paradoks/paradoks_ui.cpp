@@ -555,9 +555,12 @@ void AddSearch(
 		box,
 		st::defaultInputField,
 		rpl::single(u"Qidirish..."_q)));
+	const auto timer = box->lifetime().make_state<base::Timer>([=] {
+		changed(field->getLastText().trimmed());
+	});
 	field->changes(
 	) | rpl::on_next([=] {
-		changed(field->getLastText().trimmed());
+		timer->callOnce(200);
 	}, field->lifetime());
 	box->setFocusCallback([=] {
 		field->setFocusFast();
@@ -821,6 +824,9 @@ void RadarBox(
 	state->rebuild = [=] {
 		list->clear();
 		const auto entries = DeletedList();
+		// One listing of the media folder for all cards: scanning the disk
+		// for every card froze the window when the folder was big.
+		const auto savedFiles = SavedMediaFiles();
 		auto shown = 0;
 		for (auto i = int(entries.size()) - 1;
 			i >= 0 && shown < kRadarLimit;
@@ -832,7 +838,7 @@ void RadarBox(
 				continue;
 			}
 			const auto saved = entry.hasMedia
-				? SavedMediaPath(entry.peer, entry.id)
+				? SavedMediaIn(savedFiles, entry.peer, entry.id)
 				: QString();
 			const auto copy = entry.hasMedia
 				? DbCopyFor(entry.peer, entry.id)
