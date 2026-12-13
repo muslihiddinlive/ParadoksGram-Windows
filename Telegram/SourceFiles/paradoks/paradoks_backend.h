@@ -15,9 +15,11 @@ class Session;
 
 namespace Paradoks::Backend {
 
-// "ParadoksGram Media Backend" (backend/ papkasi, Android repo'sida)
-// deploy qilingan server manzili, masalan "https://sizning-app.onrender.com".
-// Foydalanuvchi sozlamalardan bir marta kiritadi, keyin shu yerda saqlanadi.
+// "ParadoksGram Media Backend" (backend/ papkasi, Android repo'sida) serveri.
+// Android ilovasidagidek, standart manzil ParadoksGram'ning o'z serveri:
+// foydalanuvchi hech narsa kiritmaydi. O'z serveri bo'lsa, sozlamalardan
+// boshqa manzil kiritishi mumkin (bo'sh qoldirsa - standart qaytadi).
+[[nodiscard]] QString DefaultUrl();
 [[nodiscard]] QString Url();
 void SetUrl(const QString &url);
 
@@ -41,6 +43,9 @@ void Connect(
 	Fn<void()> done,
 	Fn<void()> passwordRequired,
 	Fn<void(QString)> fail);
+
+// Davom etayotgan ulanishni (parol kutilayotgan bo'lsa ham) to'xtatadi.
+void CancelConnect();
 
 // `passwordRequired` chaqirilgandan keyin bulut parolini yuborish uchun.
 void SubmitPassword(

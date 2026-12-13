@@ -48,6 +48,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang/lang_cloud_manager.h"
 #include "lang/lang_keys.h"
 #include "ui/boxes/single_choice_box.h"
+#include "ui/boxes/confirm_box.h"
+#include "ui/widgets/fields/password_input.h"
+#include "base/weak_ptr.h"
 #include "ui/layers/generic_box.h"
 #include "ui/layers/show.h"
 #include "settings/settings_common.h"
@@ -73,6 +76,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QFileInfo>
 #include <QtCore/QDateTime>
 #include <QtCore/QRegularExpression>
+#include <QtCore/QUrl>
 #include <QtGui/QClipboard>
 #include <QtGui/QImage>
 #include <QtGui/QPainter>
@@ -1067,6 +1071,349 @@ void TimeBox(
 	box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
 }
 
+// PARADOKS: "Server orqali zaxira" - Android'dagi "Media bazasi" ekranidek:
+// server manzili so'ralmaydi (ParadoksGram'ning o'z serveri), bitta qator,
+// bitta tasdiq, kerak bo'lsagina bir martalik bulut parol.
+struct ServerUi {
+	base::weak_ptr<Window::SessionController> controller;
+	base::weak_ptr<Main::Session> session;
+	rpl::variable<QString> label;
+	bool busy = false;
+	bool waitingPassword = false;
+};
+
+[[nodiscard]] QString ServerLabel(bool connected) {
+	return u"Server zaxirasi: "_q
+		+ (connected ? u"ulangan"_q : u"ulanmagan"_q);
+}
+
+[[nodiscard]] QString ServerUrlLabel() {
+	const auto url = Backend::Url();
+	auto host = QUrl(url).host();
+	if (host.isEmpty()) {
+		host = url;
+	}
+	return u"Server manzili: "_q
+		+ host
+		+ ((url == Backend::DefaultUrl()) ? u" (standart)"_q : QString());
+}
+
+void ServerToast(const std::shared_ptr<ServerUi> &ui, const QString &text) {
+	if (const auto strong = ui->controller.get()) {
+		strong->showToast(text);
+	}
+}
+
+void ShowServerPassword(
+		const std::shared_ptr<ServerUi> &ui,
+		const QString &note) {
+	const auto controller = ui->controller.get();
+	if (!controller) {
+		return;
+	}
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(rpl::single(u"Bulut parol"_q));
+		box->addRow(
+			object_ptr<Ui::FlatLabel>(
+				box,
+				rpl::single(note.isEmpty()
+					? u"Akkauntingizda ikki bosqichli tasdiqlash (bulut "
+						"parol) yoqilgan. Server sessiyasini ochish uchun "
+						"parolni kiriting - u serverga faqat shu ulanishni "
+						"tasdiqlash uchun yuboriladi."_q
+					: note),
+				st::boxLabel),
+			st::boxRowPadding);
+
+		// Parol yashirin (nuqtalar bilan) kiritiladi.
+		auto holder = object_ptr<Ui::RpWidget>(box);
+		holder->resize(holder->width(), st::defaultInputField.heightMin);
+		const auto field = Ui::CreateChild<Ui::PasswordInput>(
+			holder.data(),
+			st::defaultInputField,
+			rpl::single(u"Parol"_q),
+			QString());
+		holder->widthValue(
+		) | rpl::on_next([=](int width) {
+			field->resize(width, field->height());
+		}, holder->lifetime());
+		box->addRow(std::move(holder), st::boxRowPadding);
+
+		box->setFocusCallback([=] {
+			field->setFocusFast();
+		});
+
+		const auto submit = [=] {
+			const auto password = field->getLastText();
+			if (password.isEmpty()) {
+				field->showError();
+				return;
+			}
+			const auto session = ui->session.get();
+			box->closeBox();
+			if (!session) {
+				return;
+			}
+			ui->waitingPassword = false;
+			ui->label = u"Server zaxirasi: tekshirilmoqda..."_q;
+			Backend::SubmitPassword(
+				session,
+				password,
+				[=] {
+					ui->busy = false;
+					ui->label = ServerLabel(true);
+					ServerToast(ui, u"Server zaxirasi ulandi."_q);
+				},
+				[=](QString error) {
+					if (error.isEmpty() || error.startsWith(u"Parol"_q)) {
+						// Parol noto'g'ri: server kutib turibdi, qayta so'raymiz.
+						ui->waitingPassword = true;
+						ui->label = u"Server zaxirasi: parol kutilmoqda"_q;
+						ShowServerPassword(
+							ui,
+							error.isEmpty() ? u"Parol noto'g'ri."_q : error);
+						return;
+					}
+					ui->busy = false;
+					ui->label = ServerLabel(false);
+					ServerToast(ui, error);
+				});
+		};
+		QObject::connect(field, &Ui::PasswordInput::submitted, field, [=] {
+			submit();
+		});
+		box->addButton(rpl::single(u"Yuborish"_q), submit);
+		box->addButton(tr::lng_cancel(), [=] {
+			Backend::CancelConnect();
+			ui->busy = false;
+			ui->waitingPassword = false;
+			ui->label = ServerLabel(false);
+			box->closeBox();
+		});
+	}));
+}
+
+void StartServerConnect(
+		const std::shared_ptr<ServerUi> &ui,
+		PeerId target) {
+	const auto session = ui->session.get();
+	if (!session) {
+		return;
+	}
+	ui->busy = true;
+	ui->waitingPassword = false;
+	ui->label = u"Server zaxirasi: ulanmoqda..."_q;
+	Backend::Connect(
+		session,
+		target,
+		[=](QString status) {
+			ui->label = u"Server zaxirasi: "_q + status;
+		},
+		[=] {
+			ui->busy = false;
+			ui->waitingPassword = false;
+			ui->label = ServerLabel(true);
+			ServerToast(
+				ui,
+				u"Server zaxirasi ulandi. Endi xabarlar qurilmangiz o'chiq "
+				"bo'lsa ham saqlanadi."_q);
+		},
+		[=] {
+			ui->waitingPassword = true;
+			ui->label = u"Server zaxirasi: parol kutilmoqda"_q;
+			ShowServerPassword(ui, QString());
+		},
+		[=](QString error) {
+			ui->busy = false;
+			ui->waitingPassword = false;
+			ui->label = ServerLabel(false);
+			ServerToast(ui, error);
+		});
+}
+
+void AskServerConnect(const std::shared_ptr<ServerUi> &ui) {
+	const auto controller = ui->controller.get();
+	const auto session = ui->session.get();
+	if (!controller || !session) {
+		return;
+	}
+	const auto target = DbTarget(session);
+	if (!target) {
+		return;
+	}
+	controller->show(Ui::MakeConfirmBox({
+		.text = u"\"%1\" Media bazasi sifatida ishlatiladi.\n\n"
+			"Server akkauntingizga alohida seans sifatida ulanadi "
+			"(Sozlamalar > Qurilmalar ro'yxatida ko'rinadi) va "
+			"qurilmangiz o'chiq bo'lsa ham xabarlarni shu chatga forward "
+			"qiladi. Ulansinmi?"_q.arg(DbTargetName(session)),
+		.confirmed = [=](Fn<void()> &&close) {
+			close();
+			StartServerConnect(ui, target);
+		},
+		.confirmText = rpl::single(u"Ulash"_q),
+	}));
+}
+
+void AskServerDisconnect(const std::shared_ptr<ServerUi> &ui) {
+	const auto controller = ui->controller.get();
+	if (!controller) {
+		return;
+	}
+	controller->show(Ui::MakeConfirmBox({
+		.text = u"Serverdagi alohida seans bekor qilinadi va xabarlar server "
+			"orqali forward qilinmaydi. Qurilmadagi (mahalliy) saqlash "
+			"ishlashda davom etadi."_q,
+		.confirmed = [=](Fn<void()> &&close) {
+			close();
+			const auto session = ui->session.get();
+			if (!session) {
+				return;
+			}
+			ui->busy = true;
+			ui->label = u"Server zaxirasi: uzilmoqda..."_q;
+			Backend::Disconnect(session, [=](bool ok) {
+				ui->busy = false;
+				const auto strong = ui->session.get();
+				ui->label = ServerLabel(strong && Backend::Connected(strong));
+				ServerToast(
+					ui,
+					ok
+						? u"Server zaxirasi o'chirildi."_q
+						: u"Serverga yetib bo'lmadi, uzilmadi. Keyinroq "
+							"urinib ko'ring."_q);
+			});
+		},
+		.confirmText = rpl::single(u"Uzish"_q),
+	}));
+}
+
+void AddServerSection(
+		not_null<Ui::VerticalLayout*> container,
+		not_null<Window::SessionController*> controller,
+		Fn<void()> targetChanged) {
+	const auto session = &controller->session();
+	const auto ui = std::make_shared<ServerUi>();
+	ui->controller = base::make_weak(controller.get());
+	ui->session = base::make_weak(session);
+	ui->label = ServerLabel(Backend::Connected(session));
+	container->lifetime().add([ui] {});
+
+	AddSection(container, u"Server orqali zaxira"_q);
+	const auto row = AddValueRow(
+		container,
+		ui->label.value(),
+		&st::menuIconChannel);
+	row->setClickedCallback([=] {
+		const auto strong = ui->session.get();
+		if (!strong) {
+			return;
+		}
+		if (ui->waitingPassword) {
+			ShowServerPassword(ui, QString());
+			return;
+		}
+		if (ui->busy) {
+			ServerToast(ui, u"Ulanish davom etyapti, biroz kuting."_q);
+			return;
+		}
+		if (Backend::Connected(strong)) {
+			AskServerDisconnect(ui);
+			return;
+		}
+		if (!DbTarget(strong)) {
+			// Android'dagidek: avval "Media bazasi" tanlanadi.
+			ServerToast(ui, u"Avval \"Media bazasi\" chatini tanlang."_q);
+			if (const auto window = ui->controller.get()) {
+				ChooseDbTarget(window, [=] {
+					if (targetChanged) {
+						targetChanged();
+					}
+					ServerToast(
+						ui,
+						u"Media bazasi tanlandi. Endi \"Server zaxirasi\" "
+						"qatorini bosing."_q);
+				});
+			}
+			return;
+		}
+		AskServerConnect(ui);
+	});
+
+	// Odatda kerak emas: standart server - ParadoksGram'niki (Android bilan bir xil).
+	const auto urlLabel = std::make_shared<rpl::variable<QString>>(
+		ServerUrlLabel());
+	container->lifetime().add([urlLabel] {});
+	const auto urlRow = AddValueRow(
+		container,
+		urlLabel->value(),
+		&st::menuIconSettings);
+	urlRow->setClickedCallback([=] {
+		const auto window = ui->controller.get();
+		if (!window) {
+			return;
+		}
+		window->show(Box([=](not_null<Ui::GenericBox*> inner) {
+			inner->setTitle(rpl::single(u"Server manzili"_q));
+			inner->addRow(
+				object_ptr<Ui::FlatLabel>(
+					inner,
+					rpl::single(
+						u"Odatda o'zgartirish shart emas: ParadoksGram'ning "
+						"o'z serveri ishlatiladi. Faqat o'zingiz deploy "
+						"qilgan serverdan foydalanmoqchi bo'lsangiz kiriting; "
+						"bo'sh qoldirsangiz standart server tanlanadi."_q),
+					st::boxLabel),
+				st::boxRowPadding);
+			const auto input = inner->addRow(
+				object_ptr<Ui::InputField>(
+					inner,
+					st::defaultInputField,
+					Ui::InputField::Mode::SingleLine,
+					rpl::single(Backend::DefaultUrl())),
+				st::boxRowPadding);
+			input->setText(
+				(Backend::Url() == Backend::DefaultUrl())
+					? QString()
+					: Backend::Url());
+			inner->addButton(rpl::single(u"Saqlash"_q), [=] {
+				const auto text = input->getLastText().trimmed();
+				if (!text.isEmpty()
+					&& !text.startsWith(u"http"_q, Qt::CaseInsensitive)) {
+					input->showError();
+					return;
+				}
+				Backend::SetUrl(text);
+				*urlLabel = ServerUrlLabel();
+				inner->closeBox();
+				if (const auto strong = ui->session.get()) {
+					Backend::CheckStatus(strong, [=](bool connected) {
+						if (!ui->busy && !ui->waitingPassword) {
+							ui->label = ServerLabel(connected);
+						}
+					});
+				}
+			});
+			inner->addButton(tr::lng_cancel(), [=] { inner->closeBox(); });
+		}));
+	});
+	AddText(
+		container,
+		u"Xabarlar (matnli va mediali) \"Media bazasi\" chatiga qurilma "
+		"o'chiq bo'lsa ham forward qilinadi, o'chirilgan va tahrirlangan "
+		"xabarlar istalgan qurilmadan tiklanadi. Ulash Telegramning rasmiy "
+		"\"qurilmani ulash\" usulida bo'ladi: asosiy sessiyangiz serverga "
+		"berilmaydi, ulanish Sozlamalar > Qurilmalar ro'yxatida alohida "
+		"ko'rinadi va shu yerdan istalgan vaqt o'chiriladi."_q);
+
+	// Boshqa qurilmadan (masalan Android'dan) ulangan bo'lsa ham to'g'ri holat.
+	Backend::CheckStatus(session, [=](bool connected) {
+		if (!ui->busy && !ui->waitingPassword) {
+			ui->label = ServerLabel(connected);
+		}
+	});
+}
+
 void AddBackupSection(
 		not_null<Ui::VerticalLayout*> container,
 		not_null<Window::SessionController*> controller) {
@@ -1161,6 +1508,11 @@ void AddBackupSection(
 	targetButton->setClickedCallback([=] {
 		ChooseDbTarget(controller, [=] {
 			*target = u"Media bazasi: "_q + DbTargetName(session);
+			if (Backend::Connected(session)) {
+				if (const auto chosen = DbTarget(session)) {
+					Backend::SetTarget(session, chosen, nullptr);
+				}
+			}
 		});
 	});
 	const auto clearTarget = AddRow(box, rpl::single(u"Media bazasini o'chirish"_q), &st::menuIconDelete);
@@ -1175,121 +1527,9 @@ void AddBackupSection(
 		"Yuboruvchi o'chirsa ham nusxa qoladi. Faqat shaxsiy chat va "
 		"guruhlardagi, forward taqiqlanmagan xabarlar yuboriladi."_q);
 
-	AddSection(container, u"Server orqali zaxira (istalgan qurilmadan)"_q);
-	const auto backendUrlLabel = box->lifetime().make_state<
-		rpl::variable<QString>>(
-			Backend::Url().isEmpty()
-				? u"Server manzili: kiritilmagan"_q
-				: u"Server manzili: "_q + Backend::Url());
-	const auto backendUrlButton = AddRow(
-		box,
-		backendUrlLabel->value(),
-		&st::menuIconChannel);
-	backendUrlButton->setClickedCallback([=] {
-		controller->show(Box([=](not_null<Ui::GenericBox*> inner) {
-			inner->setTitle(rpl::single(u"Server manzili"_q));
-			const auto input = inner->addRow(
-				object_ptr<Ui::InputField>(
-					inner,
-					st::defaultInputField,
-					Ui::InputField::Mode::SingleLine,
-					rpl::single(u"https://sizning-app.onrender.com"_q)),
-				st::boxRowPadding);
-			input->setText(Backend::Url());
-			inner->addButton(rpl::single(u"Saqlash"_q), [=] {
-				Backend::SetUrl(input->getLastText());
-				*backendUrlLabel = Backend::Url().isEmpty()
-					? u"Server manzili: kiritilmagan"_q
-					: u"Server manzili: "_q + Backend::Url();
-				inner->closeBox();
-			});
-			inner->addButton(tr::lng_cancel(), [=] { inner->closeBox(); });
-		}));
+	AddServerSection(container, controller, [=] {
+		*target = u"Media bazasi: "_q + DbTargetName(session);
 	});
-
-	const auto backendStatusLabel = box->lifetime().make_state<
-		rpl::variable<QString>>(
-			Backend::Connected(session)
-				? u"Holat: ulangan"_q
-				: u"Holat: ulanmagan"_q);
-	const auto backendStatusButton = AddRow(
-		box,
-		backendStatusLabel->value(),
-		&st::menuIconChannel);
-	backendStatusButton->setClickedCallback([=] {
-		Backend::CheckStatus(session, [=](bool connected) {
-			*backendStatusLabel = connected
-				? u"Holat: ulangan"_q
-				: u"Holat: ulanmagan"_q;
-		});
-	});
-
-	const auto connectButton = AddRow(
-		box,
-		rpl::single(u"Serverga ulash"_q),
-		&st::menuIconChannel);
-	connectButton->setClickedCallback([=] {
-		const auto target = DbTarget(session);
-		if (!target) {
-			*backendStatusLabel = u"Avval yuqorida \"Media bazasi\" chatini tanlang"_q;
-			return;
-		}
-		*backendStatusLabel = u"Ulanmoqda..."_q;
-		Backend::Connect(
-			session,
-			target,
-			[=](QString status) { *backendStatusLabel = status; },
-			[=] { *backendStatusLabel = u"Holat: ulangan"_q; },
-			[=] {
-				controller->show(Box([=](not_null<Ui::GenericBox*> inner) {
-					inner->setTitle(rpl::single(u"Bulut parol"_q));
-					// PARADOKS: Ui::PasswordInput CI'da addRow bilan mos
-					// kelmadi (konstruktor/shablon muammosi) - xavfsizroq va
-					// kafolatlangan ishlaydigan Ui::InputField'ga o'tamiz.
-					// Matn yashirilmaydi, lekin bu faqat shu bir martalik
-					// parolni yuborish uchun ishlatiladigan vaqtinchalik box.
-					const auto input = inner->addRow(
-						object_ptr<Ui::InputField>(
-							inner,
-							st::defaultInputField,
-							Ui::InputField::Mode::SingleLine,
-							rpl::single(u"Parol"_q)),
-						st::boxRowPadding);
-					inner->addButton(rpl::single(u"Yuborish"_q), [=] {
-						const auto password = input->getLastText();
-						Backend::SubmitPassword(
-							session,
-							password,
-							[=] { *backendStatusLabel = u"Holat: ulangan"_q; },
-							[=](QString error) {
-								*backendStatusLabel = error;
-							});
-						inner->closeBox();
-					});
-					inner->addButton(tr::lng_cancel(), [=] { inner->closeBox(); });
-				}));
-			},
-			[=](QString error) { *backendStatusLabel = error; });
-	});
-
-	const auto disconnectButton = AddRow(
-		box,
-		rpl::single(u"Serverdan uzish"_q),
-		&st::menuIconDelete);
-	disconnectButton->setClickedCallback([=] {
-		Backend::Disconnect(session, [=](bool ok) {
-			*backendStatusLabel = u"Holat: ulanmagan"_q;
-		});
-	});
-	AddText(
-		box,
-		u"Bu - serverda (siz deploy qilgan \"ParadoksGram Media Backend\"), "
-		"akkauntga bog'langan, qurilmadan mustaqil sessiya orqali ishlaydi: "
-		"xabarlar (matnli va mediali) tanlangan \"Media bazasi\" chatiga "
-		"ilova/qurilma o'chiq bo'lsa ham forward qilinadi, va o'chirilgan "
-		"xabarlar istalgan qurilmadan (boshqasidan login qilingan bo'lsa "
-		"ham) tiklanadi - chunki moslashtirish xaritasi shu serverda "
-		"saqlanadi, faqat shu qurilmada emas."_q);
 
 	AddSection(container, u"Diagnostika"_q);
 	const auto logButton = AddRow(box, rpl::single(u"Diagnostika jurnalini nusxalash"_q), &st::menuIconCopy);
