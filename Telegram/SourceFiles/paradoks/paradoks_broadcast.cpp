@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_common.h"
 #include "apiwrap.h"
 #include "base/call_delayed.h"
+#include "crl/crl.h"
 #include "base/weak_ptr.h"
 #include "boxes/share_box.h"
 #include "core/file_utilities.h"
@@ -574,13 +575,24 @@ void MainBox(
 				if (result.paths.isEmpty()) {
 					return;
 				}
-				const auto copied = CopyMedia(result.paths.front());
-				if (copied.isEmpty()) {
-					controller->showToast(u"Faylni olib bo'lmadi"_q);
-					return;
-				}
-				draft->media = copied;
-				refresh();
+				// Copying the chosen file on the main thread froze the box
+				// for large files. Copy in the background, apply on main.
+				const auto source = result.paths.front();
+				const auto weakBox = QPointer<Ui::GenericBox>(box.get());
+				crl::async([=] {
+					const auto copied = CopyMedia(source);
+					crl::on_main([=] {
+						if (!weakBox) {
+							return;
+						}
+						if (copied.isEmpty()) {
+							controller->showToast(u"Faylni olib bo'lmadi"_q);
+							return;
+						}
+						draft->media = copied;
+						refresh();
+					});
+				});
 			}));
 	});
 	addButton(rpl::single(u"Chatlarni tanlash"_q), [=] {

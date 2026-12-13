@@ -329,7 +329,8 @@ void Append(const QJsonObject &object) {
 	auto line = QJsonDocument(object).toJson(QJsonDocument::Compact);
 	line.append('\n');
 	file.write(line);
-	file.flush();
+	// No flush per line (see paradoks_debug.cpp): Append runs on the main
+	// thread for every deleted/edited message.
 }
 
 } // namespace
