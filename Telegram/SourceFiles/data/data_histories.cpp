@@ -36,6 +36,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "apiwrap.h"
 #include "paradoks/paradoks_config.h"
 #include "paradoks/paradoks_ghost.h"
+#include "paradoks/paradoks_localread.h"
 
 namespace Data {
 namespace {
@@ -277,6 +278,12 @@ void Histories::readInboxTill(
 	DEBUG_LOG(("Reading: readInboxTill %1, force %2."
 		).arg(tillId.bare
 		).arg(Logs::b(force)));
+
+	if (Paradoks::Ghost::Read() && tillId) {
+		// Ghost mode does not tell the server, so keep it locally for the
+		// next start of the app.
+		Paradoks::LocalRead::Remember(history, tillId);
+	}
 
 	const auto syncGuard = gsl::finally([&] {
 		DEBUG_LOG(("Reading: in guard, unread %1."

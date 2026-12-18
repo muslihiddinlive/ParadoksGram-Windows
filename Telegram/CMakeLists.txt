@@ -1767,11 +1767,13 @@ PRIVATE
     paradoks/paradoks_crash.cpp
     paradoks/paradoks_crash.h
     paradoks/paradoks_ghost.cpp
+    paradoks/paradoks_localread.cpp
     paradoks/paradoks_report.cpp
     paradoks/paradoks_report.h
     paradoks/paradoks_resume.cpp
     paradoks/paradoks_resume.h
     paradoks/paradoks_ghost.h
+    paradoks/paradoks_localread.h
     paradoks/paradoks_hotkey.cpp
     paradoks/paradoks_invite.cpp
     paradoks/paradoks_invite.h

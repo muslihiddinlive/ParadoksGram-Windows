@@ -81,6 +81,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/application.h"
 #include "base/options.h"
 #include "base/unixtime.h"
+#include "paradoks/paradoks_localread.h"
 #include "paradoks/paradoks_privacy.h"
 #include "base/qt/qt_common_adapters.h"
 #include "styles/style_dialogs.h"
@@ -3565,6 +3566,10 @@ void History::applyDialog(
 	if (const auto ttl = data.vttl_period()) {
 		peer->setMessagesTTL(ttl->v);
 	}
+	Paradoks::LocalRead::Apply(
+		this,
+		data.vread_inbox_max_id().v,
+		data.vtop_message().v);
 	owner().histories().dialogEntryApplied(this);
 }
 
