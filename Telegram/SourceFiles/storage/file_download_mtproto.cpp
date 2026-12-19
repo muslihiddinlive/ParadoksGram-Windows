@@ -7,18 +7,16 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "storage/file_download_mtproto.h"
 
+#include "apiwrap.h"
 #include "paradoks/paradoks_config.h"
 #include "paradoks/paradoks_debug.h"
 #include "paradoks/paradoks_resume.h"
-
 #include "data/data_document.h"
 #include "data/data_file_origin.h"
-#include "storage/cache/storage_cache_types.h"
 #include "main/main_session.h"
-#include "apiwrap.h"
 #include "mtproto/mtp_instance.h"
 #include "mtproto/mtproto_config.h"
-#include "mtproto/mtproto_auth_key.h"
+#include "storage/cache/storage_cache_types.h"
 
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
@@ -302,10 +300,14 @@ bool mtpFileLoader::readyToRequest() const {
 }
 
 int mtpFileLoader::partSize() const {
+	return partSizeAt(_nextRequestOffset);
+}
+
+int mtpFileLoader::partSizeAt(int64 offset) const {
 	// After a resume the offset is aligned only to 4 KB, so the first
 	// requests are smaller, aligned pieces up to the next big part boundary.
 	auto size = _partSize;
-	while (size > kResumeAlign && (_nextRequestOffset % size)) {
+	while (size > kResumeAlign && (offset % size)) {
 		size /= 2;
 	}
 	return size;

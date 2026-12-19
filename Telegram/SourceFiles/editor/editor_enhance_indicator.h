@@ -7,24 +7,29 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
-#include "ui/rp_widget.h"
+#include "base/timer.h"
 #include "ui/effects/animations.h"
+#include "ui/rp_widget.h"
 
-namespace style {
-struct PeerList;
-} // namespace style
+namespace Editor {
 
-class PeerListDummy final : public Ui::RpWidget {
+class EnhanceIndicator final : public Ui::RpWidget {
 public:
-	PeerListDummy(QWidget *parent, int count, const style::PeerList &st);
+	explicit EnhanceIndicator(not_null<Ui::RpWidget*> parent);
+
+	void setValue(int value);
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
 
 private:
-	const style::PeerList &_st;
-	int _count = 0;
+	void hideValue();
 
-	std::vector<Ui::Animations::Simple> _animations;
+	base::Timer _hideTimer;
+	Ui::Animations::Simple _fade;
+	int _value = 0;
+	bool _shown = false;
 
 };
+
+} // namespace Editor

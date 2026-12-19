@@ -29,6 +29,13 @@ struct SwipeHandlerFinishData {
 	crl::time reachRatioDuration = 0;
 	bool keepRatioWithinRange = false;
 	bool provideReachOutRatio = false;
+	bool updateBeforeFinish = false;
+};
+
+struct SwipeHandoff {
+	Fn<bool()> owned;
+	Fn<bool(not_null<QTouchEvent*>)> swipe;
+	Fn<void()> lost;
 };
 
 struct SwipeHandoff {

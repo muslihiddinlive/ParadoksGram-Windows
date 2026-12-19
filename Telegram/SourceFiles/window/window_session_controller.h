@@ -112,6 +112,7 @@ using GifPauseReasons = ChatHelpers::PauseReasons;
 
 class SectionMemento;
 class SectionWidget;
+class Columns;
 class Controller;
 class FiltersMenu;
 class ChatPreviewManager;
@@ -199,6 +200,11 @@ struct SectionShow {
 		copy.childColumn = true;
 		return copy;
 	}
+	[[nodiscard]] SectionShow withStoryBoostsRequired() const {
+		auto copy = *this;
+		copy.storyBoostsRequired = true;
+		return copy;
+	}
 
 	MessageHighlightId highlight;
 	int highlightPartOffsetHint = 0;
@@ -216,6 +222,9 @@ struct SectionShow {
 	bool dropSameFromStack = false;
 	bool allowDuplicateInStack = false;
 	bool slideFromBottom = false;
+	bool silentMissingMessage = false;
+	bool fromNews = false;
+	bool storyBoostsRequired = false;
 	Origin origin;
 
 };
@@ -241,6 +250,7 @@ public:
 	virtual not_null<SessionController*> parentController() = 0;
 
 	void showPeerByLink(const PeerByLinkInfo &info);
+	void showPeerByLink(not_null<PeerData*> peer);
 
 	void showRepliesForMessage(
 		not_null<History*> history,
@@ -369,7 +379,7 @@ private:
 
 	void showMessageByLinkResolved(
 		not_null<HistoryItem*> item,
-		const PeerByLinkInfo &info);
+		const SectionShow &params);
 	void showPeerByLinkResolved(
 		not_null<PeerData*> peer,
 		const PeerByLinkInfo &info);
@@ -381,6 +391,7 @@ private:
 	void joinVoiceChatFromLink(
 		not_null<PeerData*> peer,
 		const PeerByLinkInfo &info);
+	void openBotMenuApp(not_null<UserData*> bot);
 
 	void applyBoost(
 		not_null<ChannelData*> channel,
@@ -399,6 +410,7 @@ private:
 	QString _contactToken;
 	Fn<void(not_null<PeerData*>)> _contactTokenDone;
 	PeerData *_waitingDirectChannel = nullptr;
+	UserData *_waitingBotMenuApp = nullptr;
 
 	History *_showingRepliesHistory = nullptr;
 	MsgId _showingRepliesRootId = 0;
@@ -434,6 +446,7 @@ public:
 	[[nodiscard]] rpl::producer<> imeCompositionStarts() const;
 	[[nodiscard]] not_null<MainWidget*> content() const;
 	[[nodiscard]] Adaptive &adaptive() const;
+	[[nodiscard]] Columns &columns() const;
 	[[nodiscard]] ChatHelpers::EmojiInteractions &emojiInteractions() const {
 		return *_emojiInteractions;
 	}
@@ -483,6 +496,9 @@ public:
 	void closeCommunity();
 	const rpl::variable<Data::CommunityInfo*> &openedCommunity() const;
 
+	void openNews();
+	void closeNews();
+
 	void setActiveChatEntry(Dialogs::RowDescriptor row);
 	void setActiveChatEntry(Dialogs::Key key);
 	Dialogs::RowDescriptor activeChatEntryCurrent() const;
@@ -515,6 +531,9 @@ public:
 	void disableGifPauseReason(GifPauseReason reason);
 	rpl::producer<> gifPauseLevelChanged() const {
 		return _gifPauseLevelChanged.events();
+	}
+	void notifyGifPauseLevelChanged() {
+		_gifPauseLevelChanged.fire({});
 	}
 	bool isGifPausedAtLeastFor(GifPauseReason reason) const;
 	void floatPlayerAreaUpdated();
@@ -610,7 +629,8 @@ public:
 		bool showInMediaView,
 		MessageContext message,
 		const Data::StoriesContext *stories = nullptr,
-		std::optional<TimeId> videoTimestampOverride = {});
+		std::optional<TimeId> videoTimestampOverride = {},
+		Fn<void()> opened = nullptr);
 	bool openSharedStory(HistoryItem *item);
 	bool openFakeItemStory(
 		FullMsgId fakeItemId,
@@ -751,6 +771,7 @@ public:
 	void setHighlightControlId(const QString &id);
 	[[nodiscard]] QString highlightControlId() const;
 	[[nodiscard]] bool takeHighlightControlId(const QString &id);
+	[[nodiscard]] bool takeStoryBoostsRequired();
 	void checkHighlightControl(
 		const QString &id,
 		QWidget *widget,
@@ -775,13 +796,14 @@ private:
 	void checkOpenedFilter();
 	void suggestArchiveAndMute();
 	void activateFirstChatsFilter();
+	void applyActiveChatsFilter(FilterId id);
 
 	int minimalThreeColumnWidth() const;
 	int countDialogsWidthFromRatio(int bodyWidth) const;
 	int countThirdColumnWidthFromRatio(int bodyWidth) const;
 	struct ShrinkResult {
-		int dialogsWidth;
-		int thirdWidth;
+		int dialogsWidth = 0;
+		int thirdWidth = 0;
 	};
 	ShrinkResult shrinkDialogsAndThirdColumns(
 		int dialogsWidth,
@@ -866,6 +888,7 @@ private:
 	std::deque<ChatEntryHistoryItem> _chatEntryHistory;
 	int _chatEntryHistoryPosition = -1;
 	bool _filtersActivated = false;
+	bool _extendingForThirdSection = false;
 
 	rpl::variable<Dialogs::EntryState> _dialogsEntryState;
 	// A topic or sublist can be freed without a destroyed() event.
@@ -879,6 +902,7 @@ private:
 
 	rpl::event_stream<ChatHelpers::FileChosen> _stickerOrEmojiChosen;
 	QPointer<SectionWidget> _activeLayerSection;
+	bool _storyBoostsRequired = false;
 
 	PeerData *_showEditPeer = nullptr;
 	rpl::variable<Data::Folder*> _openedFolder;

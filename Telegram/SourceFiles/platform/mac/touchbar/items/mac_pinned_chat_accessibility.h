@@ -7,13 +7,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
-#include "ui/widgets/buttons.h"
+#import <AppKit/NSAccessibilityElement.h>
 
-namespace Ui {
-template <typename Widget>
-class FadeWrapScaled;
-} // namespace Ui
+@protocol PinnedChatActions
+- (BOOL)pressAccessiblePin:(NSAccessibilityElement*)element;
+@end
 
-namespace Passport {
-
-} // namespace Passport
+@interface PinnedChatButton : NSAccessibilityElement
+- (void)setUnreadCount:(int)count;
+@end

@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #pragma once
 
 #include "ui/widgets/buttons.h"
+#include "ui/effects/animations.h"
 
 namespace style {
 struct FlatButton;
@@ -30,6 +31,8 @@ public:
 		bool hasTextIcon);
 
 	void setText(const QString &text);
+	// ParadoksGram: update download progress, -1 hides it.
+	void setProgress(int percent);
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
@@ -38,6 +41,7 @@ protected:
 
 private:
 	void radialAnimationCallback();
+	void paintSpinner(QPainter &p, QRect rect);
 
 	QString _text;
 	const style::FlatButton &_st;
@@ -45,6 +49,9 @@ private:
 	const style::icon &_iconOver;
 	const bool _hasTextIcon;
 	bool _quiet = false;
+	int _progress = -1;
+	Ui::Animations::Basic _spin;
+	crl::time _spinStarted = 0;
 	std::unique_ptr<Ui::InfiniteRadialAnimation> _loading;
 
 	QImage _textIcon;

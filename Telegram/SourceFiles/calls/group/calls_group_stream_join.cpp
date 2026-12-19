@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "calls/broadcast/calls_broadcast_handoff.h"
 #include "calls/broadcast/calls_broadcast_listener_player.h"
 #include "calls/broadcast/calls_broadcast_unified_player.h"
+#include "paradoks/paradoks_stream.h"
 #include "calls/group/calls_group_call.h"
 #include "data/data_group_call.h"
 #include "data/data_peer.h"
@@ -90,6 +91,21 @@ void GroupCall::finishStreamJoin(uint32 ssrc, const Group::RtmpInfo *answer) {
 }
 
 void GroupCall::startBroadcast(not_null<Data::GroupCall*> real) {
+	const auto record = [=](
+			const Broadcast::PartRequest &request,
+			const QByteArray &bytes) {
+		const auto real = lookupReal();
+		Paradoks::Stream::OnPart(
+			&_peer->session(),
+			uint64(_id),
+			uint64(_peer->id.value),
+			real ? real->title() : QString(),
+			_peer->allowsForwarding(),
+			request.timestamp,
+			request.videoChannel,
+			int(request.quality),
+			std::vector<uint8_t>(bytes.begin(), bytes.end()));
+	};
 	_broadcast = std::make_unique<Broadcast::UnifiedPlayer>(
 		Broadcast::SessionDescriptor{
 			.mtp = &_peer->session().mtp(),
@@ -98,6 +114,7 @@ void GroupCall::startBroadcast(not_null<Data::GroupCall*> real) {
 			.streamDcIdChanges = real->streamDcIdChanges(),
 			.requestRejoin = [=] { startRejoin(); },
 			.listed = [=](bool empty) { _emptyRtmp = empty; },
+			.partLoaded = record,
 		},
 		_playbackDeviceId.value());
 	addPendingVideoOutputs();
@@ -179,6 +196,21 @@ void GroupCall::startListener(not_null<Data::GroupCall*> real, int play) {
 		updateInstanceVolumes();
 	}
 	_listenerPlay = play;
+	const auto record = [=](
+			const Broadcast::PartRequest &request,
+			const QByteArray &bytes) {
+		const auto real = lookupReal();
+		Paradoks::Stream::OnPart(
+			&_peer->session(),
+			uint64(_id),
+			uint64(_peer->id.value),
+			real ? real->title() : QString(),
+			_peer->allowsForwarding(),
+			request.timestamp,
+			request.videoChannel,
+			int(request.quality),
+			std::vector<uint8_t>(bytes.begin(), bytes.end()));
+	};
 	_listener = std::make_unique<Broadcast::ListenerPlayer>(
 		Broadcast::SessionDescriptor{
 			.mtp = &_peer->session().mtp(),
@@ -186,6 +218,7 @@ void GroupCall::startListener(not_null<Data::GroupCall*> real, int play) {
 			.streamDcId = real->streamDcId(),
 			.streamDcIdChanges = real->streamDcIdChanges(),
 			.requestRejoin = [=] { startRejoin(); },
+			.partLoaded = record,
 		},
 		_listenerAudio);
 	updateRequestedVideoChannels();

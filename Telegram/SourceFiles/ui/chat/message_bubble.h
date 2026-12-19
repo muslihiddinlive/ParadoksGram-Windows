@@ -152,6 +152,10 @@ void PaintGlassRounded(
 
 // ParadoksGram: a clear glass disc for round buttons.
 void PaintGlassCircle(QPainter &p, const QRect &rect);
+[[nodiscard]] BubbleRounding BubbleRoundingForPiece(
+	BubbleRounding rounding,
+	bool fromTop,
+	bool tillBottom);
 
 void PaintBubble(QPainter &p, const SimpleBubble &args);
 void PaintBubble(QPainter &p, const ComplexBubble &args);

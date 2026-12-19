@@ -12,6 +12,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/painter.h"
 #include "ui/rect.h"
 
+#include <cmath>
+
 #include "styles/style_dialogs.h"
 #include "styles/style_dialogs_widget.h"
 #include "styles/style_widgets.h"
@@ -89,6 +91,11 @@ BottomButton::BottomButton(
 , _hasTextIcon(hasTextIcon) {
 	resize(st::columnMinimalWidthLeft, _st.height);
 
+	_spin.init([=](crl::time) {
+		update();
+		return (_progress >= 0);
+	});
+
 	if (_hasTextIcon) {
 		rpl::single(rpl::empty_value()) | rpl::then(
 			style::PaletteChanged()
@@ -104,6 +111,36 @@ BottomButton::BottomButton(
 void BottomButton::setText(const QString &text) {
 	_text = text;
 	update();
+}
+
+void BottomButton::setProgress(int percent) {
+	if (_progress == percent) {
+		return;
+	}
+	const auto was = _progress;
+	_progress = percent;
+	if (_progress >= 0 && was < 0) {
+		_spinStarted = crl::now();
+		_spin.start();
+	} else if (_progress < 0) {
+		_spin.stop();
+	}
+	update();
+}
+
+void BottomButton::paintSpinner(QPainter &p, QRect rect) {
+	const auto angle = std::fmod(
+		(crl::now() - _spinStarted) * 360. / 900.,
+		360.);
+	auto hq = PainterHighQualityEnabler(p);
+	const auto inner = QRectF(rect).marginsRemoved(QMarginsF(2., 2., 2., 2.));
+	auto gradient = QConicalGradient(inner.center(), -angle);
+	gradient.setColorAt(0., QColor(255, 255, 255, 255));
+	gradient.setColorAt(0.7, QColor(255, 255, 255, 0));
+	gradient.setColorAt(1., QColor(255, 255, 255, 0));
+	p.setPen(QPen(QBrush(gradient), 2.5, Qt::SolidLine, Qt::RoundCap));
+	p.setBrush(Qt::NoBrush);
+	p.drawEllipse(inner);
 }
 
 void BottomButton::radialAnimationCallback() {
@@ -165,6 +202,17 @@ void BottomButton::paintEvent(QPaintEvent *e) {
 		}
 	}
 
+	if (_hasTextIcon && _progress >= 0) {
+		const auto fraction = std::clamp(_progress, 0, 100) / 100.;
+		p.fillRect(
+			QRect(
+				0,
+				r.y(),
+				int(std::round(width() * fraction)),
+				r.height()),
+			QColor(255, 255, 255, 70));
+	}
+
 	const auto &font = over ? _st.overFont : _st.font;
 	p.setFont(font);
 	p.setRenderHint(QPainter::TextAntialiasing);
@@ -195,7 +243,14 @@ void BottomButton::paintEvent(QPaintEvent *e) {
 				rect.translated(iconSize.width() + skip, 0),
 				_text,
 				style::al_top);
-			p.drawImage(rect.x(), (height() - iconSize.height()) / 2, icon);
+			const auto iconTop = (height() - iconSize.height()) / 2;
+			if (_progress >= 0) {
+				paintSpinner(
+					p,
+					QRect(rect.x(), iconTop, iconSize.width(), iconSize.height()));
+			} else {
+				p.drawImage(rect.x(), iconTop, icon);
+			}
 		} else {
 			p.drawText(r, _text, style::al_top);
 		}
@@ -209,10 +264,18 @@ void BottomButton::paintEvent(QPaintEvent *e) {
 	} else {
 		if (_hasTextIcon) {
 			const auto size = _textIcon.size() / style::DevicePixelRatio();
-			p.drawImage(
-				(width() - size.width()) / 2,
-				(height() - size.height()) / 2,
-				_textIcon);
+			if (_progress >= 0) {
+				paintSpinner(p, QRect(
+					(width() - size.width()) / 2,
+					(height() - size.height()) / 2,
+					size.width(),
+					size.height()));
+			} else {
+				p.drawImage(
+					(width() - size.width()) / 2,
+					(height() - size.height()) / 2,
+					_textIcon);
+			}
 		} else {
 			(over ? _iconOver : _icon).paintInCenter(p, r);
 		}

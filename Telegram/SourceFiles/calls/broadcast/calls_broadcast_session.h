@@ -19,6 +19,8 @@ struct SessionDescriptor {
 	rpl::producer<MTP::DcId> streamDcIdChanges;
 	Fn<void()> requestRejoin;
 	Fn<void(bool empty)> listed;
+	// ParadoksGram: every successfully loaded part (stream recording).
+	Fn<void(const PartRequest &request, const QByteArray &bytes)> partLoaded;
 };
 
 class Session : public Controller::Delegate, public base::has_weak_ptr {
@@ -44,6 +46,7 @@ private:
 
 	const Fn<void()> _requestRejoin;
 	const Fn<void(bool empty)> _listed;
+	const Fn<void(const PartRequest &, const QByteArray &)> _partLoaded;
 	Fetcher _fetcher;
 	Controller _controller;
 	rpl::lifetime _lifetime;

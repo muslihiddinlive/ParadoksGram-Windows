@@ -7,9 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
-#include "storage/file_download.h"
 #include "storage/download_manager_mtproto.h"
 #include "base/flat_map.h"
+#include "storage/file_download.h"
 
 class mtpFileLoader final
 	: public FileLoader
@@ -65,6 +65,7 @@ private:
 
 	bool readyToRequest() const override;
 	int partSize() const override;
+	int partSizeAt(int64 offset) const override;
 	bool cdnSupported() const override;
 	void keepPartialFile() override;
 	[[nodiscard]] bool tryResumeFromPart();

@@ -7,8 +7,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "ui/chat/message_bubble.h"
 
-#include "ui/cached_round_corners.h"
-#include "ui/image/image_prepare.h"
 #include "ui/chat/chat_style.h"
 #include "ui/chat/torn_edge.h"
 #include "paradoks/paradoks_config.h"
@@ -17,6 +15,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <algorithm>
 #include <iterator>
 #include <cmath>
+#include "ui/image/image_prepare.h"
+#include "ui/cached_round_corners.h"
+
 #include "styles/style_chat.h"
 #include "styles/style_chat_style.h"
 
@@ -47,17 +48,11 @@ void PaintBubblePiece(
 		bool tillBottom) {
 	auto simple = args;
 	simple.geometry = geometry;
-	if (!fromTop) {
-		simple.rounding.topLeft
-			= simple.rounding.topRight
-			= Corner::None;
-	}
-	if (!tillBottom) {
-		simple.rounding.bottomLeft
-			= simple.rounding.bottomRight
-			= Corner::None;
-		simple.shadowed = false;
-	}
+	simple.rounding = BubbleRoundingForPiece(
+		args.rounding,
+		fromTop,
+		tillBottom);
+	simple.shadowed = args.shadowed && tillBottom;
 	PaintBubble(p, simple);
 }
 
@@ -614,6 +609,19 @@ void PaintGlassCircle(QPainter &p, const QRect &rect) {
 	p.setBrush(Qt::NoBrush);
 	p.setPen(QPen(QColor(255, 255, 255, 130), 1.));
 	p.drawEllipse(inner);
+}
+
+BubbleRounding BubbleRoundingForPiece(
+		BubbleRounding rounding,
+		bool fromTop,
+		bool tillBottom) {
+	if (!fromTop) {
+		rounding.topLeft = rounding.topRight = Corner::None;
+	}
+	if (!tillBottom) {
+		rounding.bottomLeft = rounding.bottomRight = Corner::None;
+	}
+	return rounding;
 }
 
 void PaintBubble(QPainter &p, const SimpleBubble &args) {

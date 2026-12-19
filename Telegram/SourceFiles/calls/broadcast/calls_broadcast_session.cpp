@@ -27,6 +27,7 @@ namespace {
 Session::Session(SessionDescriptor &&descriptor, Format format)
 : _requestRejoin(std::move(descriptor.requestRejoin))
 , _listed(std::move(descriptor.listed))
+, _partLoaded(std::move(descriptor.partLoaded))
 , _fetcher(
 	descriptor.mtp,
 	std::move(descriptor.call),
@@ -83,6 +84,9 @@ void Session::broadcastLoadPart(uint64 id, const PartRequest &request) {
 		id,
 		request,
 		[=](PartAnswer &&answer) {
+			if (_partLoaded && answer.status == PartAnswer::Status::Data) {
+				_partLoaded(request, answer.bytes);
+			}
 			_controller.partAnswered(id, std::move(answer));
 		});
 }
