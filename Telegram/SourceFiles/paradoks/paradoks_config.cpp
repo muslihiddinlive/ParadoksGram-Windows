@@ -332,6 +332,14 @@ void SetPreSaveMaxMb(int value) {
 	SetIntSetting(u"pre_save_max_mb"_q, value);
 }
 
+int PreSaveKeepDays() {
+	return std::clamp(IntSetting(u"pre_save_days"_q, 14), 1, 365);
+}
+
+void SetPreSaveKeepDays(int value) {
+	SetIntSetting(u"pre_save_days"_q, std::clamp(value, 1, 365));
+}
+
 int GlassTint() {
 	auto value = GlassTintValue.load();
 	if (value < 0) {

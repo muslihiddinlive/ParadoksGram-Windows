@@ -89,6 +89,11 @@ void SetGlassIncoming(bool value);
 // Biggest incoming file that is saved in advance, in MB (default 25).
 [[nodiscard]] int PreSaveMaxMb();
 void SetPreSaveMaxMb(int value);
+
+// How many days an incoming file stays pre-saved while its message is not
+// deleted. If the message is deleted in that time, the copy is kept for good.
+[[nodiscard]] int PreSaveKeepDays();
+void SetPreSaveKeepDays(int value);
 [[nodiscard]] int GlassTint();
 void SetGlassTint(int value);
 // 0 off, 1 soft, 2 normal, 3 bright.

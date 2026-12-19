@@ -61,7 +61,6 @@ namespace Paradoks {
 namespace {
 
 constexpr auto kMaxMediaSize = int64(150) * 1024 * 1024;
-constexpr auto kPreSaveKeepDays = 3;
 constexpr auto kForwardInterval = crl::time(1500);
 constexpr auto kMaxQueue = 100;
 constexpr auto kMaxAwaiting = 50;
@@ -769,8 +768,9 @@ void CleanupMediaImpl() {
 	const auto now = QDateTime::currentDateTime();
 
 	// Pre-saved copies of messages that were never deleted.
+	const auto preSaveDays = PreSaveKeepDays();
 	for (const auto &entry : collect(PreFolder())) {
-		if (entry.time.daysTo(now) >= kPreSaveKeepDays) {
+		if (entry.time.daysTo(now) >= preSaveDays) {
 			QFile::remove(entry.path);
 		}
 	}

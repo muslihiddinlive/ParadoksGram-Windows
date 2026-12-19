@@ -48,7 +48,7 @@ constexpr auto kMaxEditMediaSize = int64(100) * 1024 * 1024;
 // xotirani cheksiz kattalashtirar edi.
 constexpr auto kMaxEditVersionsPerMessage = 20;
 constexpr auto kMaxEditedMessages = 20000;
-constexpr auto kMaxDeletedEntries = 20000;
+constexpr auto kMaxDeletedEntries = 100000;
 
 using Key = std::pair<uint64, int64>;
 

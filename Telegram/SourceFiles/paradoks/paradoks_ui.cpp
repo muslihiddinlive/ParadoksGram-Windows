@@ -1024,6 +1024,10 @@ void EditedRadarBox(
 		+ (days > 0 ? u"%1 kundan keyin"_q.arg(days) : u"o'chirilmaydi"_q);
 }
 
+[[nodiscard]] QString PreSaveDaysLabel() {
+	return u"Oldindan saqlash muddati: %1 kun"_q.arg(PreSaveKeepDays());
+}
+
 [[nodiscard]] QString SizeLimitLabel() {
 	const auto mb = IntSetting(u"media_max_mb"_q, 0);
 	return u"Avto-tozalash (hajm): "_q
@@ -1146,11 +1150,26 @@ void AddBackupSection(
 		*limit = SizeLimitLabel();
 		CleanupMedia();
 	});
+	const auto preSave = box->lifetime().make_state<
+		rpl::variable<QString>>(PreSaveDaysLabel());
+	const auto preSaveButton = AddValueRow(box, preSave->value(), &st::menuIconTimer);
+	preSaveButton->setClickedCallback([=] {
+		const auto days = PreSaveKeepDays();
+		SetPreSaveKeepDays(
+			(days < 7) ? 7
+			: (days < 14) ? 14
+			: (days < 30) ? 30
+			: (days < 90) ? 90
+			: (days < 365) ? 365
+			: 3);
+		*preSave = PreSaveDaysLabel();
+	});
 	AddText(
 		box,
 		u"Saqlangan media: %1 MB. Avto-tozalash faqat saqlangan fayllarni "
 		"o'chiradi (xabar matni va radar yozuvi qoladi). Oldindan saqlangan "
-		"nusxalar o'chirilmasa 3 kundan keyin tozalanadi."_q.arg(
+		"nusxalar xabar o'chirilmasa, \"Oldindan saqlash muddati\" dan keyin "
+		"tozalanadi; xabar shu vaqt ichida o'chirilsa, nusxa doim qoladi."_q.arg(
 			SavedMediaBytes() / (1024 * 1024)));
 
 	const auto session = &controller->session();
