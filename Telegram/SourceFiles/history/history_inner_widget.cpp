@@ -42,6 +42,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history_inner_widget_accessibility.h"
 #include "history/history_item_components.h"
 #include "paradoks/paradoks_linkclone.h"
+#include "paradoks/paradoks_reminder.h"
 #include "history/history_item_text.h"
 #include "payments/payments_reaction_process.h"
 #include "tgw/tgw_log_box.h"
@@ -3158,6 +3159,7 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 				Window::ToggleMessagePinned(controller, pinItemId, !isPinned);
 			}), isPinned ? &st::menuIconUnpin : &st::menuIconPin);
 		}
+		Paradoks::Reminder::AddAction(_menu.get(), controller, item);
 		if (canViewMessageStats(item)) {
 			const auto channel = _peer->asChannel();
 			auto callback = crl::guard(controller, [=] {
