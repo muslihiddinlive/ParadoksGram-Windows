@@ -12,7 +12,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "paradoks/paradoks_meta.h"
 #include "paradoks/paradoks_viewer.h"
 #include "paradoks/paradoks_linkclone.h"
-#include "paradoks/paradoks_reminder.h"
 
 #include "api/api_attached_stickers.h"
 #include "api/api_editing.h"
@@ -1419,10 +1418,6 @@ void AddMessageActions(
 		Paradoks::AddInspectAction(
 			menu,
 			list->controller()->uiShow(),
-			request.item);
-		Paradoks::Reminder::AddAction(
-			menu,
-			list->controller(),
 			request.item);
 		Paradoks::Viewer::AddViewerAction(
 			menu,
