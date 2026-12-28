@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/history_widget.h"
+#include "paradoks/paradoks_snow.h"
 
 #include "api/api_compose_with_ai.h"
 #include "api/api_editing.h"
@@ -7691,6 +7692,12 @@ void HistoryWidget::moveFieldControls() {
 	const auto fieldTop = bottom - fieldHeight() - st::historySendPadding;
 	_field->moveToLeft(left, fieldTop);
 	_richDraftPreview->moveToLeft(left, fieldTop);
+	Paradoks::Snow::Sync(
+		this,
+		_snow,
+		_field->isHidden()
+			? std::nullopt
+			: std::optional<int>(fieldTop - st::historySendPadding));
 	if (_fieldDisabled) {
 		_fieldDisabled->moveToLeft(
 			left,
