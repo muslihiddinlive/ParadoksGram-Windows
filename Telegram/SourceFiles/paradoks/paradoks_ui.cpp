@@ -2027,6 +2027,16 @@ void BuildSettings(
 
 	}
 	if (want(Category::Look)) {
+		AddSection(container, u"Qor yog'ishi"_q);
+		AddToggle(
+			box,
+			Flag::Snow,
+			u"Qor yog'ishi (yozish paneli ustida yig'iladi)"_q);
+		AddText(
+			box,
+			u"Yengil animatsiya. Ilova sekinlashsa yoki qotsa, o'chiring."_q);
+	}
+	if (want(Category::Look)) {
 		AddSection(container, u"Ovoz effekti"_q);
 		const auto voiceTitle = [] {
 			return u"Ovozli xabar effekti: "_q

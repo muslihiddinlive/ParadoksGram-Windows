@@ -1781,6 +1781,8 @@ PRIVATE
     paradoks/paradoks_crash.h
     paradoks/paradoks_freeze.cpp
     paradoks/paradoks_freeze.h
+    paradoks/paradoks_snow.cpp
+    paradoks/paradoks_snow.h
     paradoks/paradoks_ghost.cpp
     paradoks/paradoks_report.cpp
     paradoks/paradoks_report.h

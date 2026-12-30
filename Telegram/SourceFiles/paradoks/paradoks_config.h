@@ -30,6 +30,7 @@ enum class Flag : uchar {
 	HiddenInSearch,
 	WebDevTools,
 	StripMetadata,
+	Snow,
 
 	kCount,
 };
