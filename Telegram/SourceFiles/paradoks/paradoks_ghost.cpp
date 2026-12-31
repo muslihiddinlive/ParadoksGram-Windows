@@ -102,10 +102,22 @@ void MarkReadThrough(not_null<HistoryItem*> item) {
 	const auto tillId = item->id;
 	const auto api = &history->session().api();
 	if (const auto channel = history->peer->asChannel()) {
-		api->request(MTPchannels_ReadHistory(
-			channel->inputChannel(),
-			MTP_int(tillId)
-		)).send();
+		if (channel->isMonoforum()) {
+			// Sublists need their own request; never read the whole chat.
+			return;
+		} else if (channel->isForum()) {
+			// Only the topic of the reacted message, not every topic.
+			api->request(MTPmessages_ReadDiscussion(
+				history->peer->input(),
+				MTP_int(item->topicRootId()),
+				MTP_int(tillId)
+			)).send();
+		} else {
+			api->request(MTPchannels_ReadHistory(
+				channel->inputChannel(),
+				MTP_int(tillId)
+			)).send();
+		}
 	} else {
 		api->request(MTPmessages_ReadHistory(
 			history->peer->input(),
