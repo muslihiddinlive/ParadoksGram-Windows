@@ -5,6 +5,11 @@ a modified Telegram Desktop client.
 For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
+// Present once build/paradoks/lib_ui_glass.patch is applied.
+#if __has_include("ui/paradoks_glass.h")
+#include "ui/paradoks_glass.h"
+#define PARADOKS_LIB_UI_GLASS
+#endif
 #include "paradoks/paradoks_config.h"
 
 #include "paradoks/paradoks_ghost.h"
@@ -69,6 +74,8 @@ std::atomic<int> GlassTintValue = -1;
 std::atomic<int> GlassIncomingValue = -1;
 std::atomic<int> PreSaveMaxMbValue = -1;
 std::atomic<int> GlassEdgeValue = -1;
+std::atomic<int> GlassTransparencyValue = -1;
+std::atomic<int> GlassSurfaceValue = -1;
 std::atomic<int> GlassRefractValue = -1;
 std::atomic<int> GlassButtonsValue = -1;
 bool GlassDeletedHintValue = false;
@@ -357,6 +364,36 @@ int GlassEdge() {
 	return value;
 }
 
+int GlassTransparency() {
+	auto value = GlassTransparencyValue.load();
+	if (value < 0) {
+		value = std::clamp(IntSetting(u"glass_transparency"_q, 100), 0, 100);
+		GlassTransparencyValue.store(value);
+	}
+	return value;
+}
+
+void SetGlassTransparency(int value) {
+	value = std::clamp(value, 0, 100);
+	GlassTransparencyValue.store(value);
+	SetIntSetting(u"glass_transparency"_q, value);
+}
+
+int GlassSurfaceTransparency() {
+	auto value = GlassSurfaceValue.load();
+	if (value < 0) {
+		value = std::clamp(IntSetting(u"glass_surface_transparency"_q, 30), 0, 100);
+		GlassSurfaceValue.store(value);
+	}
+	return value;
+}
+
+void SetGlassSurfaceTransparency(int value) {
+	value = std::clamp(value, 0, 100);
+	GlassSurfaceValue.store(value);
+	SetIntSetting(u"glass_surface_transparency"_q, value);
+}
+
 void SetGlassEdge(int value) {
 	value = std::clamp(value, 0, 3);
 	GlassEdgeValue.store(value);
@@ -494,3 +531,15 @@ bool InGhostWindow() {
 }
 
 } // namespace Paradoks
+
+#ifdef PARADOKS_LIB_UI_GLASS
+namespace {
+
+const auto GlassProviderRegistered = (Ui::ParadoksGlass::Provider = [] {
+	return (Paradoks::GlassBubbleLevel() > 0)
+		? Paradoks::GlassSurfaceTransparency()
+		: 0;
+}, true);
+
+} // namespace
+#endif

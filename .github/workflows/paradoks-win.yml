@@ -99,6 +99,10 @@ jobs:
           submodules: recursive
           path: ${{ env.TBUILD }}\${{ env.REPO_NAME }}
 
+      - name: Frosted glass for menus and boxes (lib_ui patch).
+        shell: bash
+        run: git -C "$TBUILD/$REPO_NAME/Telegram/lib_ui" apply ../build/paradoks/lib_ui_glass.patch
+
       - name: First set up.
         shell: bash
         run: |

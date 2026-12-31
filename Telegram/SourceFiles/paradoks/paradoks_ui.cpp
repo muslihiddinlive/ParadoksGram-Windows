@@ -1947,6 +1947,52 @@ void BuildSettings(
 				}),
 			}));
 		});
+		const auto clearTitle = [] {
+			return u"Shisha shaffofligi: "_q
+				+ QString::number(GlassTransparency())
+				+ u"%"_q;
+		};
+		const auto clearLabel = box->lifetime().make_state<
+			rpl::variable<QString>>(clearTitle());
+		const auto clearButton = AddValueRow(box, clearLabel->value(), &st::menuIconPalette);
+		clearButton->setClickedCallback([=] {
+			auto options = std::vector<QString>();
+			for (auto i = 0; i <= 100; i += 10) {
+				options.push_back(QString::number(i) + u"%"_q);
+			}
+			controller->show(Box(SingleChoiceBox, SingleChoiceBoxArgs{
+				.title = rpl::single(u"Shisha shaffofligi"_q),
+				.options = options,
+				.initialSelection = GlassTransparency() / 10,
+				.callback = Fn<void(int)>([=](int value) {
+					SetGlassTransparency(value * 10);
+					*clearLabel = clearTitle();
+				}),
+			}));
+		});
+		const auto surfaceTitle = [] {
+			return u"Menyu va oynalar shaffofligi: "_q
+				+ QString::number(GlassSurfaceTransparency())
+				+ u"%"_q;
+		};
+		const auto surfaceLabel = box->lifetime().make_state<
+			rpl::variable<QString>>(surfaceTitle());
+		const auto surfaceButton = AddValueRow(box, surfaceLabel->value(), &st::menuIconPalette);
+		surfaceButton->setClickedCallback([=] {
+			auto options = std::vector<QString>();
+			for (auto i = 0; i <= 100; i += 10) {
+				options.push_back(QString::number(i) + u"%"_q);
+			}
+			controller->show(Box(SingleChoiceBox, SingleChoiceBoxArgs{
+				.title = rpl::single(u"Menyu va oynalar shaffofligi"_q),
+				.options = options,
+				.initialSelection = GlassSurfaceTransparency() / 10,
+				.callback = Fn<void(int)>([=](int value) {
+					SetGlassSurfaceTransparency(value * 10);
+					*surfaceLabel = surfaceTitle();
+				}),
+			}));
+		});
 		const auto edgeTitle = [] {
 			static const auto names = std::vector<QString>{
 				u"yo'q"_q, u"yumshoq"_q, u"oddiy"_q, u"yorqin"_q,

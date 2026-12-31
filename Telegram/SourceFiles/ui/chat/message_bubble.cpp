@@ -500,12 +500,14 @@ void PaintGlassOverlay(
 	}
 	// Sent: tinted glass. Received: clear colourless glass. Deleted: red glass.
 	const auto tint = Paradoks::GlassTint();
-	auto fill = (role == 2)
+	auto fill = (role == 3) // selected
+		? QColor(64, 150, 255)
+		: (role == 2)
 		? QColor(255, 70, 70)
 		: (role == 1)
 		? QColor(255, 255, 255)
 		: GlassTintColor(tint);
-	const auto coloured = (role == 2) || (role == 0 && tint != 0);
+	const auto coloured = (role == 2) || (role == 3) || (role == 0 && tint != 0);
 	const auto fillAlpha = coloured
 		? ((level == 1) ? 0.58 : (level == 2) ? 0.42 : 0.28)
 		: ((level == 1) ? 0.26 : (level == 2) ? 0.15 : 0.07);
@@ -620,6 +622,14 @@ void PaintBubble(QPainter &p, const SimpleBubble &args) {
 	const auto deleted = Paradoks::GlassDeletedHint();
 	if (args.outbg || Paradoks::GlassIncoming() || deleted) {
 		if (const auto glass = Paradoks::GlassBubbleLevel()) {
+			// Below 100% transparency the theme bubble shows through,
+			// so text stays readable in both light and dark themes.
+			if (const auto solid = 100 - Paradoks::GlassTransparency()) {
+				const auto was = p.opacity();
+				p.setOpacity(was * solid / 100.);
+				PaintSolidBubble(p, args);
+				p.setOpacity(was);
+			}
 			PaintGlassOverlay(
 				p,
 				args.geometry,
@@ -627,7 +637,7 @@ void PaintBubble(QPainter &p, const SimpleBubble &args) {
 				glass,
 				QImage(),
 				QPoint(),
-				deleted ? 2 : (args.outbg ? 0 : 1));
+				deleted ? 2 : args.selected ? 3 : (args.outbg ? 0 : 1));
 			return;
 		}
 	}

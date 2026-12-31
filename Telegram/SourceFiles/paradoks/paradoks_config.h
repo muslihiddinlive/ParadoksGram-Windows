@@ -94,6 +94,12 @@ void SetPreSaveMaxMb(int value);
 void SetGlassTint(int value);
 // 0 off, 1 soft, 2 normal, 3 bright.
 [[nodiscard]] int GlassEdge();
+// Glass bubble transparency: 0 solid, 100 fully clear.
+[[nodiscard]] int GlassTransparency();
+void SetGlassTransparency(int value);
+// Same for popup menus and boxes (only while Liquid Glass is on).
+[[nodiscard]] int GlassSurfaceTransparency();
+void SetGlassSurfaceTransparency(int value);
 void SetGlassEdge(int value);
 [[nodiscard]] bool GlassRefract();
 void SetGlassRefract(bool value);
