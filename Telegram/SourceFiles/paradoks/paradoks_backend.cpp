@@ -84,12 +84,13 @@ constexpr auto kMaxPolls = 130;
 void PostJson(
 		const QString &path,
 		const QJsonObject &body,
-		Fn<void(QJsonObject, int)> done) {
+		Fn<void(QJsonObject, int)> done,
+		int timeout = 20'000) {
 	auto request = QNetworkRequest(Endpoint(path));
 	request.setHeader(
 		QNetworkRequest::ContentTypeHeader,
 		u"application/json"_q);
-	request.setTransferTimeout(20'000);
+	request.setTransferTimeout(timeout);
 	const auto payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
 	const auto reply = Network()->post(request, payload);
 	QObject::connect(reply, &QNetworkReply::finished, [=] {
@@ -128,6 +129,7 @@ struct ConnectFlow {
 	Fn<void()> passwordRequired;
 	Fn<void(QString)> fail;
 	base::Timer pollTimer;
+	base::Timer wakeTimer;
 	int pollsLeft = kMaxPolls;
 };
 
@@ -136,6 +138,7 @@ std::unique_ptr<ConnectFlow> ActiveFlow;
 void StopFlow() {
 	if (ActiveFlow) {
 		ActiveFlow->pollTimer.cancel();
+		ActiveFlow->wakeTimer.cancel();
 		ActiveFlow = nullptr;
 	}
 }
@@ -194,8 +197,13 @@ void PollOnce() {
 
 } // namespace
 
+QString DefaultUrl() {
+	return u"https://paradoksgram.onrender.com"_q;
+}
+
 QString Url() {
-	return StringSetting(u"backend/url"_q);
+	const auto stored = StringSetting(u"backend/url"_q).trimmed();
+	return stored.isEmpty() ? DefaultUrl() : stored;
 }
 
 void SetUrl(const QString &url) {
@@ -216,9 +224,15 @@ void CheckStatus(not_null<Main::Session*> session, Fn<void(bool)> done) {
 	GetJson(
 		u"/sessions/%1/status"_q.arg(UserKey(session)),
 		[=](QJsonObject result, int status) {
-			const auto connected = (status >= 200)
-				&& (status < 300)
-				&& result.value(u"connected"_q).toBool();
+			if (status < 200 || status >= 300) {
+				// Server javob bermadi (uxlab yotibdi yoki tarmoq yo'q):
+				// oxirgi ma'lum holatni o'zgartirmaymiz.
+				if (done) {
+					done(Connected(session));
+				}
+				return;
+			}
+			const auto connected = result.value(u"connected"_q).toBool();
 			SetStringSetting(
 				ConnectedKey(session),
 				connected ? u"1"_q : QString());
@@ -253,8 +267,16 @@ void Connect(
 	ActiveFlow->passwordRequired = passwordRequired;
 	ActiveFlow->fail = fail;
 	if (progress) {
-		progress(u"Serverga so'rov yuborilmoqda..."_q);
+		progress(u"so'rov yuborilmoqda..."_q);
 	}
+	// Bepul serverlar (Render) uxlab yotadi: birinchi so'rov bir daqiqagacha
+	// cho'zilishi mumkin - foydalanuvchi qotib qoldi deb o'ylamasin.
+	ActiveFlow->wakeTimer.setCallback([] {
+		if (ActiveFlow && ActiveFlow->progress) {
+			ActiveFlow->progress(u"server uyg'onmoqda, kuting..."_q);
+		}
+	});
+	ActiveFlow->wakeTimer.callOnce(6000);
 	const auto weakSession = base::make_weak(session.get());
 	auto body = QJsonObject();
 	body.insert(u"user_key"_q, UserKey(session));
@@ -268,6 +290,7 @@ void Connect(
 		if (!strong || !ActiveFlow || ActiveFlow->session.get() != strong) {
 			return;
 		}
+		ActiveFlow->wakeTimer.cancel();
 		if (status < 200 || status >= 300
 			|| result.value(u"status"_q).toString() == u"error"_q) {
 			const auto message = result.value(u"message"_q).toString();
@@ -291,8 +314,7 @@ void Connect(
 			return;
 		}
 		if (ActiveFlow->progress) {
-			ActiveFlow->progress(
-				u"O'zingizning sessiyangiz orqali tasdiqlanmoqda..."_q);
+			ActiveFlow->progress(u"tasdiqlanmoqda..."_q);
 		}
 		strong->api().request(MTPauth_AcceptLoginToken(
 			MTP_bytes(token)
@@ -301,8 +323,7 @@ void Connect(
 				return;
 			}
 			if (ActiveFlow->progress) {
-				ActiveFlow->progress(
-					u"Tasdiqlandi, server ulanishini kutyapmiz..."_q);
+				ActiveFlow->progress(u"ulanish kutilmoqda..."_q);
 			}
 			ActiveFlow->pollTimer.setCallback([] { PollOnce(); });
 			PollOnce();
@@ -316,7 +337,7 @@ void Connect(
 				fail(u"Tasdiqlab bo'lmadi: "_q + error.type());
 			}
 		}).send();
-	});
+	}, 90'000);
 }
 
 void SubmitPassword(
@@ -351,6 +372,10 @@ void SubmitPassword(
 		ActiveFlow->pollTimer.setCallback([] { PollOnce(); });
 		PollOnce();
 	});
+}
+
+void CancelConnect() {
+	StopFlow();
 }
 
 void SetTarget(
@@ -388,9 +413,12 @@ void Disconnect(not_null<Main::Session*> session, Fn<void(bool)> done) {
 		u"/sessions/%1/disconnect"_q.arg(UserKey(session)),
 		QJsonObject(),
 		[=](QJsonObject result, int status) {
-			SetStringSetting(ConnectedKey(session), QString());
+			const auto ok = (status >= 200 && status < 300);
+			if (ok) {
+				SetStringSetting(ConnectedKey(session), QString());
+			}
 			if (done) {
-				done(status >= 200 && status < 300);
+				done(ok);
 			}
 		});
 }

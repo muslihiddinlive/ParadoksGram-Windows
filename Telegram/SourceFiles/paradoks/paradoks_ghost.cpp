@@ -94,6 +94,42 @@ void MarkReadNow(not_null<History*> history) {
 	}
 }
 
+void MarkReadThrough(not_null<HistoryItem*> item) {
+	if (!Read() || item->out() || !item->isRegular()) {
+		return;
+	}
+	const auto history = item->history();
+	const auto tillId = item->id;
+	const auto api = &history->session().api();
+	if (const auto channel = history->peer->asChannel()) {
+		if (channel->isMonoforum()) {
+			// Sublists need their own request; never read the whole chat.
+			return;
+		} else if (channel->isForum()) {
+			// Only the topic of the reacted message, not every topic.
+			api->request(MTPmessages_ReadDiscussion(
+				history->peer->input(),
+				MTP_int(item->topicRootId()),
+				MTP_int(tillId)
+			)).send();
+		} else {
+			api->request(MTPchannels_ReadHistory(
+				channel->inputChannel(),
+				MTP_int(tillId)
+			)).send();
+		}
+	} else {
+		api->request(MTPmessages_ReadHistory(
+			history->peer->input(),
+			MTP_int(tillId)
+		)).done([=](const MTPmessages_AffectedMessages &result) {
+			api->applyAffectedMessages(history->peer, result);
+		}).send();
+	}
+	Debug::Log(u"ghost read: reaction sent the read up to %1"_q.arg(
+		QString::number(tillId.bare)));
+}
+
 bool AllowStatusPacket(not_null<Main::Session*> session) {
 	if (!Online()) {
 		StatusSent.clear();

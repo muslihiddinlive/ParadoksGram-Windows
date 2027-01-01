@@ -1,0 +1,6 @@
+# conflicts
+Telegram/SourceFiles/data/data_message_reactions.cpp
+# submodules kept
+# workflows differing from dev
+.github/workflows/paradoks-linux.yml
+.github/workflows/paradoks-win.yml

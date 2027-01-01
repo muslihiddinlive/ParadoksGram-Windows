@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "paradoks/paradoks_config.h"
 #include "paradoks/paradoks_webdev.h"
 #include "paradoks/paradoks_crash.h"
+#include "paradoks/paradoks_freeze.h"
 #include "paradoks/paradoks_hotkey.h"
 
 #include "data/data_abstract_structure.h"
@@ -321,11 +322,15 @@ Application::~Application() {
 }
 
 void Application::run() {
+	Paradoks::Freeze::Start();
+	Paradoks::Freeze::Mark("run: begin");
+
 	// Depends on OpenSSL on macOS, so on ThirdParty::start().
 	// Depends on notifications settings.
 	_notifications = std::make_unique<Window::Notifications::System>();
 
 	startLocalStorage();
+	Paradoks::Freeze::Mark("run: local storage ready");
 
 	style::SetCustomFont(settings().customFontFamily());
 	style::internal::StartFonts();
@@ -589,6 +594,7 @@ void Application::startSettingsAndBackground() {
 	Paradoks::WebDev::ApplyDevTools();
 	Paradoks::Hotkey::Start();
 	Paradoks::Crash::Install();
+	Paradoks::Freeze::Mark("run: settings applied");
 	Ui::SetScreenReaderModeDisabled(
 		settings().readPref<bool>(kScreenReaderModeDisabledKey));
 }
