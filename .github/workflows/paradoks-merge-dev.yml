@@ -1,0 +1,45 @@
+name: Paradoks merge dev
+
+on:
+  push:
+    branches:
+      - ci/merge-dev
+
+permissions:
+  contents: write
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: upgrade/tdesktop-7.6.0
+          fetch-depth: 0
+
+      - name: Merge dev, keep conflict markers for review
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git merge --no-commit --no-ff origin/dev || true
+          git diff --name-only --diff-filter=U > /tmp/conflicts.txt
+          echo "Conflicts:"
+          cat /tmp/conflicts.txt
+          # Submodules: keep the newer (upgrade) pointer.
+          git ls-files -u | awk '$1 == "160000" && $3 == "2" {print $2 "\t" $4}' > /tmp/subs.txt
+          while IFS=$'\t' read -r sha path; do
+            git update-index --cacheinfo "160000,$sha,$path"
+          done < /tmp/subs.txt
+          git ls-files -u | awk -F'\t' '{print $2}' | sort -u | while IFS= read -r f; do
+            if [ -e "$f" ]; then git add -- "$f"; else git rm -q --cached -- "$f"; fi
+          done
+          # The Actions token may not change workflow files; they are ported separately.
+          git diff --name-only HEAD origin/dev -- .github/workflows > /tmp/workflows.txt
+          git rm -rfq --cached .github/workflows
+          rm -rf .github/workflows
+          git checkout HEAD -- .github/workflows
+          { echo "# conflicts"; cat /tmp/conflicts.txt; echo "# submodules kept"; cat /tmp/subs.txt; echo "# workflows differing from dev"; cat /tmp/workflows.txt; } > .paradoks-conflicts.txt
+          git add .paradoks-conflicts.txt
+          git commit -m "Merge dev into upgrade/tdesktop-7.6.0 (unresolved markers)"
+          git push -f origin HEAD:refs/heads/upgrade/merge-wip
