@@ -22,7 +22,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 namespace Paradoks::Snow {
 namespace {
 
-constexpr auto kFlakes = 48;
+constexpr auto kFlakes = 90;
 constexpr auto kColumn = 4;
 constexpr auto kMaxPile = 10.;
 constexpr auto kFrameStep = crl::time(33); // About 30 frames per second.
@@ -60,8 +60,8 @@ protected:
 		auto p = QPainter(this);
 		p.setRenderHint(QPainter::Antialiasing);
 
-		p.setBrush(QColor(255, 255, 255, 215));
-		p.setPen(QPen(QColor(150, 185, 225, 110), 0.8));
+		p.setBrush(QColor(125, 162, 207, 235));
+		p.setPen(Qt::NoPen);
 		for (const auto &flake : _flakes) {
 			if (flake.y < -flake.radius) {
 				continue;
@@ -94,10 +94,10 @@ protected:
 		auto fill = outline;
 		fill.closeSubpath();
 		p.setPen(Qt::NoPen);
-		p.setBrush(QColor(255, 255, 255, 235));
+		p.setBrush(QColor(150, 185, 226, 245));
 		p.drawPath(fill);
 		p.setBrush(Qt::NoBrush);
-		p.setPen(QPen(QColor(150, 185, 225, 150), 1.));
+		p.setPen(QPen(QColor(105, 143, 192, 200), 1.));
 		p.drawPath(outline);
 	}
 
@@ -176,13 +176,14 @@ private:
 	void respawn(Flake &flake, bool anywhere) {
 		const auto w = std::max(width(), 1);
 		const auto h = std::max(height(), 1);
-		flake.radius = 1.2 + Random() * 2.0;
+		flake.radius = 0.7 + Random() * 1.2;
 		// Bigger flakes are closer, so they fall faster.
-		flake.speed = 28. + flake.radius * 12. + Random() * 18.;
+		flake.speed = 28. + flake.radius * 16. + Random() * 18.;
 		flake.drift = 6. + Random() * 14.;
 		flake.phase = Random() * 6.28;
 		flake.x = Random() * w;
-		flake.y = anywhere ? Random() * h : -flake.radius - Random() * 40.;
+		// At the start everything is above the view and falls in gradually.
+		flake.y = -flake.radius - Random() * (anywhere ? h : 40);
 	}
 
 	void land(const Flake &flake) {
@@ -193,7 +194,7 @@ private:
 			int(flake.x / kColumn),
 			0,
 			int(_pile.size()) - 1);
-		const auto add = flake.radius * 0.35;
+		const auto add = flake.radius * 0.55;
 		_pile[index] += add;
 		if (index > 0) {
 			_pile[index - 1] += add * 0.35;

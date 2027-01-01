@@ -3479,6 +3479,7 @@ void HistoryWidget::showHistory(
 
 	if (peerId) {
 		using namespace HistoryView;
+		_snow = nullptr; // Another chat: the snow starts from the sky again.
 		_peer = session().data().peer(peerId);
 		_contactStatus = std::make_unique<ContactStatus>(
 			controller(),
