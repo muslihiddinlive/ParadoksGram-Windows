@@ -15,6 +15,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history.h"
 #include "history/history_item.h"
 #include "history/history_item_components.h"
+#include "paradoks/paradoks_ghost.h"
 #include "main/main_session.h"
 #include "main/main_session_settings.h"
 #include "main/main_app_config.h"
@@ -1488,6 +1489,9 @@ void Reactions::send(not_null<HistoryItem*> item, bool addToRecent) {
 		i = _sentRequests.emplace(id).first;
 	}
 	const auto chosen = item->chosenReactions();
+	if (!chosen.empty()) {
+		Paradoks::Ghost::MarkReadThrough(item);
+	}
 	using Flag = MTPmessages_SendReaction::Flag;
 	const auto flags = (chosen.empty() ? Flag(0) : Flag::f_reaction)
 		| (addToRecent ? Flag::f_add_to_recent : Flag(0));

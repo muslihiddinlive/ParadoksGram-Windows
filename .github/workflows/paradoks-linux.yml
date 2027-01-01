@@ -56,6 +56,9 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Frosted glass for menus and boxes (lib_ui patch).
+        run: git -C Telegram/lib_ui apply ../build/paradoks/lib_ui_glass.patch
+
       - uses: docker/setup-buildx-action@v3
         name: Buildx.
 
