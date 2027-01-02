@@ -34,7 +34,7 @@ RestoreShell::RestoreShell(
 		Core::App().passcodeLockValue(),
 		std::move(title)
 	) | rpl::on_next([=](bool locked, const QString &value) {
-		_window->setTitle((locked || value.isEmpty()) ? u"Telegram"_q : value);
+		_window->setTitle((locked || value.isEmpty()) ? u"ParadoksGram"_q : value);
 	}, _lifetime);
 	_window->setMinimumSize(
 		QSize(st::windowShellMinWidth, st::windowShellMinHeight));
