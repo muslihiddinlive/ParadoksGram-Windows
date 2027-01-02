@@ -1486,6 +1486,9 @@ void Reactions::send(not_null<HistoryItem*> item, bool addToRecent) {
 		i = _sentRequests.emplace(id).first;
 	}
 	const auto chosen = item->chosenReactions();
+	if (!chosen.empty()) {
+		Paradoks::Ghost::MarkReadThrough(item);
+	}
 	using Flag = MTPmessages_SendReaction::Flag;
 	const auto flags = (chosen.empty() ? Flag(0) : Flag::f_reaction)
 		| (addToRecent ? Flag::f_add_to_recent : Flag(0));

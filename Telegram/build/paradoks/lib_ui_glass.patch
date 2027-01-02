@@ -1,0 +1,271 @@
+diff --git a/ui/layers/box_layer_widget.cpp b/ui/layers/box_layer_widget.cpp
+index 7a9c2b7..5bd2019 100644
+--- a/ui/layers/box_layer_widget.cpp
++++ b/ui/layers/box_layer_widget.cpp
+@@ -6,6 +6,8 @@
+ //
+ #include "ui/layers/box_layer_widget.h"
+ 
++#include "ui/paradoks_glass.h"
++
+ #include "ui/effects/radial_animation.h"
+ #include "ui/widgets/buttons.h"
+ #include "ui/widgets/labels.h"
+@@ -175,6 +177,45 @@ void BoxLayerWidget::paintAdditionalTitle(Painter &p) {
+ 		_additionalTitle.current());
+ }
+ 
++void BoxLayerWidget::showFinished() {
++	const auto weak = QPointer<BoxLayerWidget>(this);
++	_content->showFinished();
++	if (!weak || !Ui::ParadoksGlass::Transparency()) {
++		return;
++	}
++	const auto stack = parentWidget();
++	const auto body = stack ? stack->parentWidget() : nullptr;
++	if (!body) {
++		return;
++	}
++	// What is behind the box: the siblings below the layer stack, dimmed.
++	const auto ratio = devicePixelRatioF();
++	auto image = QImage(
++		body->size() * ratio,
++		QImage::Format_ARGB32_Premultiplied);
++	image.setDevicePixelRatio(ratio);
++	image.fill(st().bg->c);
++	{
++		auto p = QPainter(&image);
++		for (const auto child : body->children()) {
++			const auto widget = qobject_cast<QWidget*>(child);
++			if (widget == stack) {
++				break;
++			} else if (widget && !widget->isHidden() && !widget->isWindow()) {
++				widget->render(
++					&p,
++					widget->pos(),
++					QRegion(),
++					QWidget::DrawChildren);
++			}
++		}
++		p.fillRect(QRect(QPoint(), body->size()), st::layerBg);
++	}
++	auto effect = new Ui::ParadoksGlass::Effect(this, st().bg->c);
++	effect->setBackdrop(std::move(image), mapTo(body, QPoint()));
++	setGraphicsEffect(effect);
++}
++
+ void BoxLayerWidget::parentResized() {
+ 	const auto parent = parentWidget();
+ 	if (!parent || !_layer->centerWithinOuter()) {
+diff --git a/ui/layers/box_layer_widget.h b/ui/layers/box_layer_widget.h
+index 21d9237..cf237d2 100644
+--- a/ui/layers/box_layer_widget.h
++++ b/ui/layers/box_layer_widget.h
+@@ -53,9 +53,7 @@ public:
+ 		LayerOptions options,
+ 		anim::type animated) override;
+ 
+-	void showFinished() override {
+-		_content->showFinished();
+-	}
++	void showFinished() override;
+ 
+ 	void setCustomCornersFilling(RectParts corners) override;
+ 	void clearButtons() override;
+diff --git a/ui/paradoks_glass.h b/ui/paradoks_glass.h
+new file mode 100644
+index 0000000..248459d
+--- /dev/null
++++ b/ui/paradoks_glass.h
+@@ -0,0 +1,121 @@
++// ParadoksGram: frosted glass for boxes and popup menus (header only).
++#pragma once
++
++#include <QtGui/QImage>
++#include <QtGui/QPainter>
++#include <QtGui/QPixmap>
++#include <QtWidgets/QGraphicsEffect>
++#include <algorithm>
++#include <cstdlib>
++
++namespace Ui::ParadoksGlass {
++
++// Set by the application. Returns 0 (solid / off) .. 100 (fully clear).
++inline int (*Provider)() = nullptr;
++
++[[nodiscard]] inline int Transparency() {
++	return Provider ? std::clamp(Provider(), 0, 100) : 0;
++}
++
++[[nodiscard]] inline QImage Blurred(const QImage &source) {
++	if (source.isNull()) {
++		return source;
++	}
++	const auto tiny = source.scaled(
++		std::max(source.width() / 16, 1),
++		std::max(source.height() / 16, 1),
++		Qt::IgnoreAspectRatio,
++		Qt::SmoothTransformation);
++	auto result = tiny.scaled(
++		source.size(),
++		Qt::IgnoreAspectRatio,
++		Qt::SmoothTransformation);
++	result.setDevicePixelRatio(source.devicePixelRatio());
++	return result;
++}
++
++// Makes pixels of the background colour translucent and shows the blurred
++// backdrop through them. Text and icons stay opaque.
++class Effect final : public QGraphicsEffect {
++public:
++	Effect(QObject *parent, QColor key) : QGraphicsEffect(parent), _key(key) {
++	}
++
++	// 'origin' is the position of the widget inside the backdrop (logical).
++	void setBackdrop(QImage backdrop, QPoint origin) {
++		_backdrop = Blurred(backdrop);
++		_origin = origin;
++		update();
++	}
++
++protected:
++	void draw(QPainter *painter) override {
++		const auto transparency = Transparency();
++		if (!transparency || _backdrop.isNull()) {
++			drawSource(painter);
++			return;
++		}
++		auto offset = QPoint();
++		const auto pixmap = sourcePixmap(Qt::LogicalCoordinates, &offset);
++		if (pixmap.isNull()) {
++			return;
++		}
++		const auto ratio = pixmap.devicePixelRatio();
++		auto source = pixmap.toImage().convertToFormat(
++			QImage::Format_ARGB32_Premultiplied);
++		const auto size = QSizeF(source.size()) / ratio;
++
++		auto result = QImage(
++			source.size(),
++			QImage::Format_ARGB32_Premultiplied);
++		result.setDevicePixelRatio(ratio);
++		result.fill(_key);
++		{
++			auto p = QPainter(&result);
++			const auto from = QRectF(
++				QPointF(_origin + offset) * _backdrop.devicePixelRatio(),
++				size * _backdrop.devicePixelRatio());
++			p.drawImage(QRectF(QPointF(), size), _backdrop, from);
++			p.setCompositionMode(QPainter::CompositionMode_DestinationIn);
++			p.drawImage(QPointF(), source); // keeps rounded corners
++		}
++
++		constexpr auto kSoft = 40;
++		const auto solid = 256 * (100 - transparency) / 100;
++		const auto kr = _key.red(), kg = _key.green(), kb = _key.blue();
++		for (auto y = 0; y != source.height(); ++y) {
++			auto line = reinterpret_cast<QRgb*>(source.scanLine(y));
++			for (auto x = 0; x != source.width(); ++x) {
++				const auto pixel = line[x];
++				if (qAlpha(pixel) != 255) {
++					continue;
++				}
++				const auto distance = std::max({
++					std::abs(qRed(pixel) - kr),
++					std::abs(qGreen(pixel) - kg),
++					std::abs(qBlue(pixel) - kb) });
++				if (distance >= kSoft) {
++					continue;
++				}
++				const auto f = solid + (256 - solid) * distance / kSoft;
++				line[x] = qRgba(
++					qRed(pixel) * f >> 8,
++					qGreen(pixel) * f >> 8,
++					qBlue(pixel) * f >> 8,
++					255 * f >> 8);
++			}
++		}
++		{
++			auto p = QPainter(&result);
++			p.drawImage(QPointF(), source);
++		}
++		painter->drawImage(offset, result);
++	}
++
++private:
++	const QColor _key;
++	QImage _backdrop;
++	QPoint _origin;
++};
++
++} // namespace Ui::ParadoksGlass
+diff --git a/ui/widgets/popup_menu.cpp b/ui/widgets/popup_menu.cpp
+index 8a2ffc7..56fecdc 100644
+--- a/ui/widgets/popup_menu.cpp
++++ b/ui/widgets/popup_menu.cpp
+@@ -6,6 +6,8 @@
+ //
+ #include "ui/widgets/popup_menu.h"
+ 
++#include "ui/paradoks_glass.h"
++
+ #include "base/platform/base_platform_info.h"
+ #include "base/invoke_queued.h"
+ #include "base/weak_qptr.h"
+@@ -907,6 +909,36 @@ void PopupMenu::prepareShowAnimation() {
+ 	_showAnimation->start();
+ }
+ 
++void PopupMenu::applyParadoksGlass() {
++	if (!Ui::ParadoksGlass::Transparency() || !parentWidget()) {
++		return;
++	}
++	// Submenus: look through parent menus to the real window behind.
++	auto behind = parentWidget()->window();
++	while (dynamic_cast<PopupMenu*>(behind) && behind->parentWidget()) {
++		behind = behind->parentWidget()->window();
++	}
++	const auto ratio = devicePixelRatioF();
++	auto image = QImage(
++		_scroll->size() * ratio,
++		QImage::Format_ARGB32_Premultiplied);
++	image.setDevicePixelRatio(ratio);
++	image.fill(_st.menu.itemBg->c);
++	{
++		auto p = QPainter(&image);
++		const auto topLeft = behind->mapFromGlobal(
++			mapToGlobal(_scroll->pos()));
++		behind->render(
++			&p,
++			QPoint(),
++			QRegion(QRect(topLeft, _scroll->size())),
++			QWidget::DrawWindowBackground | QWidget::DrawChildren);
++	}
++	auto effect = new Ui::ParadoksGlass::Effect(this, _st.menu.itemBg->c);
++	effect->setBackdrop(std::move(image), QPoint());
++	_scroll->setGraphicsEffect(effect);
++}
++
+ void PopupMenu::startShowAnimation() {
+ 	if (!_useTransparency) {
+ 		_a_show.stop();
+@@ -1208,6 +1240,7 @@ bool PopupMenu::prepareGeometryFor(
+ }
+ 
+ void PopupMenu::showPrepared(TriggeredSource source) {
++	applyParadoksGlass();
+ 	startShowAnimation();
+ 
+ 	if (::Platform::IsWindows()) {
+diff --git a/ui/widgets/popup_menu.h b/ui/widgets/popup_menu.h
+index 3d1a0e0..59dd74c 100644
+--- a/ui/widgets/popup_menu.h
++++ b/ui/widgets/popup_menu.h
+@@ -168,6 +168,7 @@ private:
+ 
+ 	QImage grabForPanelAnimation();
+ 	void prepareShowAnimation();
++	void applyParadoksGlass();
+ 	void startShowAnimation();
+ 	void startOpacityAnimation(bool hiding);
+ 	void prepareCache();
