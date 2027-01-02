@@ -16,7 +16,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_photo.h"
 #include "data/data_session.h"
 #include "main/main_session.h"
-#include "paradoks/paradoks_media.h"
 
 FileClickHandler::FileClickHandler(FullMsgId context)
 : _context(context) {
