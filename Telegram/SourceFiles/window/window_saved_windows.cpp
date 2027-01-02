@@ -1126,7 +1126,7 @@ rpl::producer<QString> SavedWindows::shellTitleValue(
 			? st::wrap_rtl(strong->user()->name())
 			: QString();
 		return name.isEmpty()
-			? (user.isEmpty() ? u"Telegram"_q : user)
+			? (user.isEmpty() ? u"ParadoksGram"_q : user)
 			: user.isEmpty()
 			? name
 			: (name + u" @ "_q + user);
