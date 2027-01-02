@@ -1,0 +1,28 @@
+name: Paradoks conflict report
+
+on:
+  push:
+    branches: [temp/conflicts]
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Try the merge and print conflicts
+        run: |
+          git config user.name ci
+          git config user.email ci@example.com
+          git fetch --no-recurse-submodules https://github.com/telegramdesktop/tdesktop.git refs/tags/v7.5.4
+          git merge --no-commit --no-ff FETCH_HEAD > /tmp/merge.txt 2>&1 || true
+          echo '=== CONFLICT HUNKS ==='
+          git diff --diff-filter=U | head -n 1500
+          echo '=== MERGE OUTPUT ==='
+          grep CONFLICT /tmp/merge.txt || echo 'no CONFLICT lines'
+          echo '=== UNMERGED FILES ==='
+          git diff --name-only --diff-filter=U
