@@ -42,7 +42,8 @@ void AddSaveDocumentAction(
 		not_null<DocumentData*> document,
 		not_null<Window::SessionController*> controller) {
 	const auto contextId = item->fullId();
-	const auto fromSaved = item->history()->peer->isSelf();
+	const auto canSaveToSelf = !item->history()->peer->isSelf()
+		&& (item->allowsForward() || item->isSavedMusicItem());
 	const auto savedMusic = &document->owner().savedMusic();
 	const auto show = controller->uiShow();
 	const auto inProfile = savedMusic->has(document);
@@ -54,7 +55,7 @@ void AddSaveDocumentAction(
 			document,
 			DocumentSaveClickHandler::Mode::ToNewFile);
 	});
-	if (!document->isMusicForProfile() || (fromSaved && inProfile)) {
+	if (!document->isMusicForProfile() || (!canSaveToSelf && inProfile)) {
 		const auto text = document->isVideoFile()
 			? tr::lng_context_save_video(tr::now)
 			: document->isVoiceMessage()
@@ -91,7 +92,7 @@ void AddSaveDocumentAction(
 				saved,
 				&st::menuIconProfile);
 		}
-		if (!fromSaved) {
+		if (canSaveToSelf) {
 			menu->addAction(
 				tr::lng_context_save_music_saved(tr::now),
 				[=] { Window::ForwardToSelf(show, { { contextId } }); },
